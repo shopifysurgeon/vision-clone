@@ -1,0 +1,124 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite" // switch to "postgresql" for production
+  url      = env("DATABASE_URL")
+}
+
+/// One client store. Every task, repo, key and chat belongs to one workspace.
+model Workspace {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  name        String
+  keyPrefix   String   // e.g. "NWS" -> NWS-12
+  nextNumber  Int      @default(1)
+  description String?
+  repo        String?  // owner/name of the theme repo the build chat works in
+  members     Member[]
+  tasks       Task[]
+  createdAt   DateTime @default(now())
+}
+
+model User {
+  id        String   @id @default(cuid())
+  name      String
+  handle    String   @unique
+  color     String   @default("#4b6bdc")
+  members   Member[]
+  assigned  Task[]   @relation("assignee")
+  reviews   Reviewer[]
+  activity  Activity[]
+}
+
+model Member {
+  id          String    @id @default(cuid())
+  role        String    @default("developer") // admin | lead | developer
+  user        User      @relation(fields: [userId], references: [id])
+  userId      String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  workspaceId String
+  @@unique([userId, workspaceId])
+}
+
+model Task {
+  id          String    @id @default(cuid())
+  key         String    @unique
+  title       String
+  description String    @default("")
+  status      String    @default("todo") // backlog|todo|prog|rfr|rev|ship|blocked|done
+  priority    String    @default("P2")
+  type        String    @default("feature") // feature|bug|chore
+  discipline  String    @default("UI development")
+  dueDate     DateTime?
+  release     String?
+  estimate    Float?
+  position    Float     @default(0)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  workspaceId String
+  assignee    User?     @relation("assignee", fields: [assigneeId], references: [id])
+  assigneeId  String?
+  reviewers   Reviewer[]
+  activity    Activity[]
+  pullRequests PullRequest[]
+  linksFrom   TaskLink[] @relation("from")
+  linksTo     TaskLink[] @relation("to")
+  plans       Plan[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+model Reviewer {
+  task   Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId String
+  user   User   @relation(fields: [userId], references: [id])
+  userId String
+  @@id([taskId, userId])
+}
+
+model TaskLink {
+  id     String @id @default(cuid())
+  kind   String @default("related")
+  from   Task   @relation("from", fields: [fromId], references: [id], onDelete: Cascade)
+  fromId String
+  to     Task   @relation("to", fields: [toId], references: [id], onDelete: Cascade)
+  toId   String
+  @@unique([fromId, toId])
+}
+
+/// Comments and change events share one log, like Vision's activity feed.
+model Activity {
+  id        String   @id @default(cuid())
+  kind      String   // comment | status | assignee | pr | link | created | due | plan
+  body      String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId    String
+  actor     User?    @relation(fields: [actorId], references: [id])
+  actorId   String?
+  actorName String?  // "Vision" or a webhook source when actor is not a user
+  createdAt DateTime @default(now())
+}
+
+model PullRequest {
+  id        String   @id @default(cuid())
+  repo      String
+  number    Int
+  title     String
+  state     String   // open | closed | merged
+  url       String
+  author    String?
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId    String
+  updatedAt DateTime @updatedAt
+  @@unique([repo, number, taskId])
+}
+
+model Plan {
+  id        String   @id @default(cuid())
+  path      String
+  content   String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId    String
+  createdAt DateTime @default(now())
+}

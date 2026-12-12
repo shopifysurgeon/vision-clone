@@ -1,26 +1,24 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+@theme {
+  --color-bg: #f4f4f5;
+  --color-card: #ffffff;
+  --color-ink: #18181b;
+  --color-mute: #6b6b73;
+  --color-line: #e4e4e7;
+  --color-soft: #efeff1;
+  --color-acc: #d93f3f;
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --color-bg: #111214; --color-card: #1b1c1f; --color-ink: #ececee;
+    --color-mute: #9a9aa3; --color-line: #2c2d31; --color-soft: #232428;
   }
 }
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
-}
+body { background: var(--color-bg); color: var(--color-ink); }
+.input { @apply rounded-lg border border-line bg-card px-3 py-2 text-[15px] outline-none focus-visible:ring-2 focus-visible:ring-acc; }
+.btn { @apply rounded-lg border border-line bg-card px-3 py-2 text-sm font-medium hover:bg-soft focus-visible:ring-2 focus-visible:ring-acc disabled:opacity-50; }
+.btn-dark { @apply rounded-lg bg-ink px-3 py-2 text-sm font-medium text-bg hover:opacity-90 disabled:opacity-50; }
+.box { @apply rounded-xl border border-line bg-card p-4; }
+.label { @apply mb-2 text-xs font-semibold text-mute; }
