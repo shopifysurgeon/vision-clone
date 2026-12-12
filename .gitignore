@@ -42,3 +42,4 @@ next-env.d.ts
 
 .env
 prisma/*.db*
+.workspaces/

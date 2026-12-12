@@ -130,6 +130,11 @@ model Chat {
   title     String
   taskKey   String
   messages  ChatMessage[]
+  // Build chats only
+  status    String        @default("idle") // idle | running | error
+  sessionId String?       // Agent SDK session, resumed on each message
+  branch    String?
+  costUsd   Float         @default(0)
   createdAt DateTime      @default(now())
   updatedAt DateTime      @updatedAt
   @@index([taskKey, kind])
@@ -139,7 +144,7 @@ model ChatMessage {
   id        String   @id @default(cuid())
   chat      Chat     @relation(fields: [chatId], references: [id], onDelete: Cascade)
   chatId    String
-  role      String   // user | assistant
+  role      String   // user | assistant | step (build tool step)
   text      String
   actions   String?  // JSON array of suggested actions (assistant only)
   done      String?  // JSON array of action indexes already used

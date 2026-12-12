@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { statusOf } from "@/lib/status";
 import { Avatar, StatusPill } from "@/components/Avatar";
 import { VisionPanel } from "@/components/VisionPanel";
+import { BuildPanel } from "@/components/BuildPanel";
 import { TaskActions, AssigneePicker, ReviewerPicker, CommentBox, Description, UnlinkButton } from "@/components/TaskControls";
 
 export const dynamic = "force-dynamic";
@@ -114,7 +115,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
           </div>
         </aside>
       </div>
-      <VisionPanel taskKey={t.key} />
+      <VisionPanel taskKey={t.key} buildSlot={<BuildPanel taskKey={t.key} />} />
     </div>
   );
 }

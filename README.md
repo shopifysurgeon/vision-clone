@@ -4,7 +4,7 @@ An AI project management dashboard for Shopify theme work. It has three parts:
 
 1. **Tasks board** with status columns, a task page, an activity log, linked tasks, reviewers and linked GitHub PRs.
 2. **Task chat** (Ask Vision button or Cmd+J on a task page) that answers questions about the open task and suggests actions as buttons. Nothing changes until you click one.
-3. **Build chat** that works in a checkout of the workspace's theme repo, drafts a plan, and opens a PR. (After that.)
+3. **Build chat** (the Build tab in the same panel) that works in its own checkout of the workspace's theme repo on branch `task/<KEY>`. It reads `docs/theme-standards.md`, writes `plans/<KEY>-plan.md` (copied to the task as a draft plan), takes screenshots and Figma links, and streams its steps. Pushing the branch, opening the PR and posting to the task happen only when you click.
 
 Each client store is its own workspace with its own task keys (e.g. `NWS-12`) and theme repo.
 
@@ -17,7 +17,15 @@ npm run setup   # creates the SQLite database and loads sample tasks
 npm run dev     # http://localhost:3000
 ```
 
-The task chat needs `ANTHROPIC_API_KEY` in `.env`. It uses Claude Opus 5.5 at low effort; set `VISION_CHAT_MODEL` to change it.
+Both chats need `ANTHROPIC_API_KEY` in `.env`. They use Claude Opus 5.5; set `VISION_CHAT_MODEL` or `VISION_BUILD_MODEL` to change that.
+
+The build chat also needs:
+
+- `GITHUB_TOKEN`: a fine-grained token with Contents and Pull requests (read and write) on the theme repo. It is used to clone, push `task/*` branches and open PRs.
+- `git` on the machine running the app. Checkouts go in `.workspaces/` (or `VISION_WORKDIR`).
+- Optional `FIGMA_TOKEN` so the build chat can read Figma frames through the REST API.
+
+The build chat runs inside the Next.js server process, so use `npm run dev` or `npm start` on a machine or server that stays up (not a serverless host). It may not run `git push`, `shopify theme publish` or a push to the live theme.
 
 Sign-in isn't built yet. For now every change is made as the sample lead user.
 
