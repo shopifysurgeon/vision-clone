@@ -79,7 +79,6 @@ export function BuildPanel({ taskKey }: { taskKey: string }) {
           {chats.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
         </select>
         {chat && <span className="rounded-full border border-line px-2 py-0.5 text-xs"><span className={live ? "text-green-600" : "text-mute"}>●</span> {live ? "Running" : "Not running"}</span>}
-        {chat && <span className="text-xs text-mute">${chat.costUsd.toFixed(2)}</span>}
         {chat && !live && <button className="btn ml-auto py-1" disabled={busy} onClick={() => start(async () => { setChat(await pushAndOpenPR(chat.id)); router.refresh(); })}>Push and open PR</button>}
         {live && <button className="btn ml-auto py-1" onClick={() => stopBuildChat(chat!.id)}>Stop</button>}
       </div>

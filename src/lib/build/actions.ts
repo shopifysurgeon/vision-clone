@@ -44,7 +44,7 @@ export async function sendBuild(taskKey: string, chatId: string | null, form: Fo
   }
   const shown = text + (saved.length ? `\n\n[${saved.length} screenshot${saved.length > 1 ? "s" : ""} attached]` : "");
   await db.chatMessage.create({ data: { chatId: chat.id, role: "user", text: shown } });
-  const prompt = text + (saved.length ? `\n\nAttached screenshots (read them): ${saved.join(", ")}` : "");
+  const prompt = text + (saved.length ? `\n\nThe user attached ${saved.length} screenshot(s) (${saved.join(", ")}). You cannot view images, so ask them to describe what matters.` : "");
   try {
     await startBuild(chat.id, prompt || "Look at the attached screenshots.");
   } catch (e) {
