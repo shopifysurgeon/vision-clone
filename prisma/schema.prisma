@@ -18,6 +18,8 @@ model Workspace {
   repo        String?  // owner/name of the theme repo the build chat works in
   members     Member[]
   tasks       Task[]
+  connections Connection[]
+  credentials AppCredential[]
   createdAt   DateTime @default(now())
 }
 
@@ -30,6 +32,8 @@ model User {
   assigned  Task[]   @relation("assignee")
   reviews   Reviewer[]
   activity  Activity[]
+  connections Connection[] @relation("owner")
+  connected   Connection[] @relation("connectedBy")
 }
 
 model Member {
@@ -149,4 +153,40 @@ model ChatMessage {
   actions   String?  // JSON array of suggested actions (assistant only)
   done      String?  // JSON array of action indexes already used
   createdAt DateTime @default(now())
+}
+
+/// An OAuth app registration (Shopify, Figma or GitHub), pasted once on the Integrations page.
+/// workspaceId is set only for a Shopify custom-distribution app made for one client store.
+model AppCredential {
+  id           String     @id @default(cuid())
+  provider     String     // shopify | figma | github
+  clientId     String
+  secretEnc    String     // client secret, encrypted (see src/lib/crypto.ts)
+  workspace    Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspaceId  String?
+  updatedAt    DateTime   @updatedAt
+  @@index([provider, workspaceId])
+}
+
+/// A signed-in account. Shopify and GitHub belong to a workspace, Figma to a person.
+model Connection {
+  id               String     @id @default(cuid())
+  provider         String     // shopify | figma | github
+  workspace        Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspaceId      String?
+  user             User?      @relation("owner", fields: [userId], references: [id], onDelete: Cascade)
+  userId           String?
+  account          String     // store domain, Figma handle or GitHub login
+  credentialId     String?    // the AppCredential used, needed to refresh
+  accessEnc        String
+  refreshEnc       String?
+  expiresAt        DateTime?
+  refreshExpiresAt DateTime?
+  scopes           String     @default("")
+  connectedBy      User?      @relation("connectedBy", fields: [connectedById], references: [id])
+  connectedById    String?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+  @@index([provider, workspaceId])
+  @@index([provider, userId])
 }

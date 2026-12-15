@@ -44,3 +44,4 @@ next-env.d.ts
 prisma/*.db*
 .workspaces/
 !.env.example
+.vision/

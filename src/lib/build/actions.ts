@@ -6,6 +6,7 @@ import { db } from "../db";
 import { addComment } from "../actions";
 import { startBuild, stopBuild, isRunning } from "./runner";
 import { commitAndPush, openPullRequest, repoDir, uploadsDir } from "./git";
+import { getToken } from "../integrations/store";
 
 export type BuildView = {
   id: string; title: string; status: string; branch: string | null; costUsd: number; running: boolean;
@@ -64,9 +65,10 @@ export async function pushAndOpenPR(chatId: string): Promise<BuildView> {
   const repo = task.workspace.repo!;
   try {
     if (!chat.branch) throw new Error("Nothing has been built in this chat yet");
-    await commitAndPush(repoDir(chatId), chat.branch, `${task.key} ${task.title}`);
+    const token = await getToken("github", { workspaceId: task.workspaceId });
+    await commitAndPush(repoDir(chatId), chat.branch, `${task.key} ${task.title}`, token);
     const pr = await openPullRequest(repo, chat.branch, `${task.key} ${task.title}`,
-      `Built with Vision Build for ${task.key}.\n\nPlan: \`plans/${task.key}-plan.md\``);
+      `Built with Vision Build for ${task.key}.\n\nPlan: \`plans/${task.key}-plan.md\``, token);
     const repoName = repo.split("/")[1];
     await db.pullRequest.upsert({
       where: { repo_number_taskId: { repo: repoName, number: pr.number, taskId: task.id } },

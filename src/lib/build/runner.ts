@@ -6,6 +6,8 @@ import { chat as aiChat, AiUnavailableError, DEFAULT_MODEL, type AiMessage } fro
 import { TOOLS, runTool } from "./tools";
 import { taskContext } from "../taskContext";
 import { ensureCheckout } from "./git";
+import { getToken } from "../integrations/store";
+import { currentUser } from "../session";
 
 const MODEL = process.env.VISION_BUILD_MODEL ?? DEFAULT_MODEL;
 const MAX_STEPS = Number(process.env.VISION_BUILD_MAX_STEPS ?? 40);
@@ -26,7 +28,7 @@ function describeTool(name: string, input: Record<string, unknown>) {
   }
 }
 
-function systemAppend(taskText: string, key: string, standards: string) {
+function systemAppend(taskText: string, key: string, standards: string, hasFigma: boolean) {
   return `You are Vision Build, working on one task for an agency that builds Shopify themes.
 You work in a checkout of the client's theme repo, on branch task/${key}. The current directory is the repo root.
 
@@ -37,7 +39,7 @@ Rules:
 - Never push, publish, or touch the live theme. The user pushes the branch and opens the PR with a button.
 - Do not post anything to the task. If useful, end with a short draft reply the user could post, under the heading "Draft reply".
 - Use the tools to read and change files. Paths are relative to the repo root. Look before you edit: read a file before changing it.
-- A Figma link is a design reference. ${process.env.FIGMA_TOKEN ? "FIGMA_TOKEN is set in the environment: you may call the Figma REST API with curl (run_command) to read the frame." : "You cannot open Figma here, so ask for a screenshot if the design matters."}
+- A Figma link is a design reference. ${hasFigma ? "FIGMA_TOKEN is set in the environment: you may call the Figma REST API with curl (run_command), e.g. curl -H \"Authorization: Bearer $FIGMA_TOKEN\" \"https://api.figma.com/v1/files/<key>/nodes?ids=<node-id>\", to read the frame." : "You cannot open Figma here, so ask for a screenshot if the design matters."}
 - You cannot see images. If the user attaches screenshots, ask them to describe what matters in words.
 - Finish with what changed, which files, and what the user should check in the preview.
 
@@ -71,16 +73,19 @@ export async function startBuild(chatId: string, prompt: string) {
   void (async () => {
     try {
       await step(chatId, `Opening ${repo} on branch ${branch}`);
-      const cwd = await ensureCheckout(chatId, repo, branch);
+      const me = await currentUser();
+      const githubToken = await getToken("github", { workspaceId: ctx.task.workspaceId });
+      const figmaToken = await getToken("figma", { userId: me.id }).catch(() => null);
+      const cwd = await ensureCheckout(chatId, repo, branch, githubToken);
       const standards = await fs.readFile(path.join(cwd, "docs/theme-standards.md"), "utf8").catch(() => "");
       const earlier = await db.chatMessage.findMany({ where: { chatId, role: { in: ["user", "assistant"] } }, orderBy: { createdAt: "asc" } });
       const history: AiMessage[] = earlier.slice(0, -1).map((m) => ({ role: m.role as "user" | "assistant", content: m.text }));
       const messages: AiMessage[] = [
-        { role: "system", content: systemAppend(ctx.text, chat.taskKey, standards) },
+        { role: "system", content: systemAppend(ctx.text, chat.taskKey, standards, !!figmaToken) },
         ...history,
         { role: "user", content: prompt },
       ];
-      await agentLoop(chatId, cwd, messages, abort.signal);
+      await agentLoop(chatId, cwd, messages, abort.signal, figmaToken ? { FIGMA_TOKEN: figmaToken } : {});
     } catch (e) {
       const aborted = abort.signal.aborted;
       const text = aborted ? "Stopped." : e instanceof AiUnavailableError ? e.message : `The build failed: ${e instanceof Error ? e.message : String(e)}`;
@@ -95,7 +100,7 @@ export async function startBuild(chatId: string, prompt: string) {
 }
 
 /** Asks the model, runs the tools it calls, and repeats until it answers without a tool call. */
-async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], signal: AbortSignal) {
+async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], signal: AbortSignal, env: Record<string, string>) {
   for (let i = 0; i < MAX_STEPS; i++) {
     const res = await aiChat({ model: MODEL, messages, tools: TOOLS, temperature: 0.2, signal });
     if (res.content.trim()) await db.chatMessage.create({ data: { chatId, role: "assistant", text: res.content } });
@@ -104,7 +109,7 @@ async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], sig
     for (const call of res.toolCalls) {
       if (signal.aborted) throw new Error("aborted");
       await step(chatId, describeTool(call.name, call.arguments));
-      const out = await runTool(cwd, call.name, call.arguments);
+      const out = await runTool(cwd, call.name, call.arguments, env);
       messages.push({ role: "tool", toolName: call.name, content: out });
     }
   }

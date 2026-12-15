@@ -39,15 +39,32 @@ The model code sits behind one module, `src/lib/ai/`. To switch to another provi
 
 Local models are much weaker than hosted ones on multi-file work and can't see screenshots, so expect the build chat to need more guidance.
 
-The build chat also needs:
+The build chat also needs `git` on the machine running the app. Checkouts go in `.workspaces/` (or `VISION_WORKDIR`).
 
-- `GITHUB_TOKEN`: a fine-grained token with Contents and Pull requests (read and write) on the theme repo. It is used to clone, push `task/*` branches and open PRs.
-- `git` on the machine running the app. Checkouts go in `.workspaces/` (or `VISION_WORKDIR`).
-- Optional `FIGMA_TOKEN` so the build chat can read Figma frames through the REST API.
+## Connect Shopify, Figma and GitHub
+
+There are no tokens to paste into `.env`. Each workspace signs in to its Shopify store and GitHub with buttons on its **Connections** page, and each person connects their own Figma account under **Settings**. Tokens are stored on the server, encrypted, and refreshed automatically; they never reach the browser.
+
+The app has to be registered once with each service, which gives it a Client ID and Secret. A lead does this, then pastes both into **Settings → App registrations**. That page shows the exact URLs to copy; for local use they are:
+
+| Service | Where | Values |
+| --- | --- | --- |
+| Shopify | [Dev Dashboard](https://dev.shopify.com/dashboard) → Create app | App URL `http://localhost:3000/api/auth/shopify/start`, redirect URL `http://localhost:3000/api/auth/shopify/callback`, scopes `read_themes,write_themes`, not embedded. Release the version. |
+| Figma | [My apps](https://www.figma.com/developers/apps) → Create a new app | Redirect URL `http://localhost:3000/api/auth/figma/callback`, scopes `current_user:read`, `file_content:read`, `file_metadata:read`, `file_comments:read`. Publish as a private app so teammates can use it (a draft works only for you). The secret is shown once. |
+| GitHub | [OAuth apps](https://github.com/settings/developers) → New OAuth app | Homepage `http://localhost:3000`, callback `http://localhost:3000/api/auth/github/callback`. |
+
+Already running an older copy? Run `npm run db:push` once to add the new tables.
+
+Then open a workspace, click **Connections**, enter the store's `*.myshopify.com` address and click **Connect Shopify store**, and click **Connect GitHub**.
+
+- **Client stores:** a Shopify app with custom distribution installs on one store. For each client store, make an app in the Dev Dashboard, choose Custom distribution with that store's address, save its Client ID and Secret under the workspace's **Advanced** section, and send the client the install link. Your own dev stores can use the shared app.
+- **Running behind a tunnel or on a server:** set `APP_URL` (e.g. `https://vision.example.com`) and register those URLs instead.
+- **Encryption key:** generated on first run in `.vision/secret.key` (gitignored). Back it up with the database; without it every connection has to be made again. Or set `VISION_SECRET_KEY` to 64 hex characters.
+- **Old tokens still work:** if a workspace has no GitHub connection the app falls back to `GITHUB_TOKEN`, and `FIGMA_TOKEN` likewise.
 
 The build chat runs inside the Next.js server process and works through a small set of file and shell tools confined to its checkout, so use `npm run dev` or `npm start` on a machine or server that stays up (not a serverless host). It may not run `git push`, `shopify theme publish` or a push to the live theme.
 
-Sign-in isn't built yet. For now every change is made as the sample lead user.
+Signing in to Vision Clone itself isn't built yet. For now every change, and every connection, is made as the sample lead user.
 
 ## Stack
 
