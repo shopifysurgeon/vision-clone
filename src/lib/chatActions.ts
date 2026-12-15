@@ -1,13 +1,12 @@
 "use server";
-import Anthropic from "@anthropic-ai/sdk";
-import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
+import { chat as aiChat, AiUnavailableError, DEFAULT_MODEL, type AiMessage } from "./ai";
 import { db } from "./db";
 import { taskContext } from "./taskContext";
 import { STATUSES } from "./status";
 import { addComment, moveTask, setAssignee, updateDescription } from "./actions";
 
-const MODEL = process.env.VISION_CHAT_MODEL ?? "claude-opus-5-5";
+const MODEL = process.env.VISION_CHAT_MODEL ?? DEFAULT_MODEL;
 
 const Action = z.object({
   label: z.string().describe("Button text, 2 to 6 words, e.g. 'Post the comment'"),
@@ -26,7 +25,8 @@ You answer questions about the task the user has open, using only the task data 
 Lead with the answer. Be short and concrete: name people, dates, PR numbers and what is still open.
 When it helps, use sections such as "Still on you" and "Unverified". Say plainly what you cannot see (Figma, Slack, email, the live store).
 You cannot change anything yourself. When a change to the task would help, suggest it as an action; the user decides by clicking.
-When you suggest actions, include one that dismisses ("Leave it for now").`;
+When you suggest actions, include one that dismisses ("Leave it for now").
+Reply with JSON only: {"answer": "<Markdown>", "actions": [{"label": "...", "type": "...", "value": "..."}]}.`;
 
 export type ChatView = { id: string; title: string; messages: { id: string; role: string; text: string; actions: ChatAction[]; done: number[] }[] };
 
@@ -58,39 +58,40 @@ export async function askVisionChat(taskKey: string, chatId: string | null, ques
   await db.chatMessage.create({ data: { chatId: chat.id, role: "user", text: q } });
 
   const ctx = await taskContext(taskKey);
-  const history: Anthropic.Beta.BetaMessageParam[] = chat.messages.map((m) => ({ role: m.role as "user" | "assistant", content: m.text }));
+  const history: AiMessage[] = chat.messages.map((m) => ({ role: m.role as "user" | "assistant", content: m.text }));
   try {
-    const client = new Anthropic();
-    const res = await client.beta.messages.parse({
+    const res = await aiChat({
       model: MODEL,
-      max_tokens: 16000,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      output_config: { effort: "low", format: betaZodOutputFormat(Reply) },
-      system: [{ type: "text", text: SYSTEM, cache_control: { type: "ephemeral" } }],
+      format: z.toJSONSchema(Reply) as Record<string, unknown>,
+      temperature: 0.2,
       messages: [
+        { role: "system", content: SYSTEM },
         { role: "user", content: `Team handles: ${ctx.people.map((p) => `${p.handle} = ${p.name}`).join(", ")}\n\nThe page the user has open:\n\n${ctx.text}` },
         { role: "assistant", content: "I have the task open. What would you like to know?" },
         ...history,
         { role: "user", content: q },
       ],
     });
-    if (res.stop_reason === "refusal" || !res.parsed_output) {
-      await db.chatMessage.create({ data: { chatId: chat.id, role: "assistant", text: "I can't answer that one. Try asking another way." } });
-    } else {
-      const out = res.parsed_output;
-      await db.chatMessage.create({ data: { chatId: chat.id, role: "assistant", text: out.answer, actions: JSON.stringify(out.actions.slice(0, 4)) } });
-    }
+    const out = parseReply(res.content);
+    await db.chatMessage.create({ data: { chatId: chat.id, role: "assistant", text: out.answer, actions: JSON.stringify(out.actions.slice(0, 4)) } });
   } catch (e) {
     console.error("Vision Chat error", e);
-    const msg = e instanceof Anthropic.AuthenticationError ? "Vision Chat has no Anthropic API key. Add ANTHROPIC_API_KEY to .env and restart."
-      : e instanceof Anthropic.RateLimitError ? "Vision Chat is rate limited. Try again in a minute."
-      : e instanceof Anthropic.APIError ? `Vision Chat failed: ${e.message}`
-      : "Vision Chat could not reach the Anthropic API. Check that ANTHROPIC_API_KEY is set in .env, then restart.";
+    const msg = e instanceof AiUnavailableError ? e.message : `Vision Chat failed: ${e instanceof Error ? e.message : String(e)}`;
     await db.chatMessage.create({ data: { chatId: chat.id, role: "assistant", text: msg } });
   }
   await db.chat.update({ where: { id: chat.id }, data: { updatedAt: new Date() } });
   return getChat(chat.id);
+}
+
+/** Small local models sometimes break the schema. Keep what is usable and fall back to plain text. */
+function parseReply(raw: string): z.infer<typeof Reply> {
+  let json: unknown;
+  try { json = JSON.parse(raw); } catch { return { answer: raw.trim() || "I couldn't come up with an answer. Try asking another way.", actions: [] }; }
+  const full = Reply.safeParse(json);
+  if (full.success) return full.data;
+  const o = (json ?? {}) as { answer?: unknown; actions?: unknown };
+  const actions = Array.isArray(o.actions) ? o.actions.flatMap((a) => { const r = Action.safeParse(a); return r.success ? [r.data] : []; }) : [];
+  return { answer: typeof o.answer === "string" && o.answer.trim() ? o.answer : raw, actions };
 }
 
 /** Runs a suggested action after the user clicks it. */

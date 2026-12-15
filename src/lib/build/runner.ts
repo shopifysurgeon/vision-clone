@@ -1,34 +1,27 @@
 import "server-only";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { db } from "../db";
+import { chat as aiChat, AiUnavailableError, DEFAULT_MODEL, type AiMessage } from "../ai";
+import { TOOLS, runTool } from "./tools";
 import { taskContext } from "../taskContext";
 import { ensureCheckout } from "./git";
 
-const MODEL = process.env.VISION_BUILD_MODEL ?? "claude-opus-5-5";
+const MODEL = process.env.VISION_BUILD_MODEL ?? DEFAULT_MODEL;
+const MAX_STEPS = Number(process.env.VISION_BUILD_MAX_STEPS ?? 40);
 const running = new Map<string, AbortController>();
-
-// Commands the build chat may never run, whatever it is asked.
-const BLOCKED = [
-  /\bgit\s+push\b/, // pushing happens only through the "Push and open PR" button
-  /\bshopify\s+theme\s+publish\b/,
-  /\bshopify\s+theme\s+push\b[^\n]*--(live|allow-live)\b/,
-  /\brm\s+-rf\s+(\/|~)/,
-];
 
 const step = (chatId: string, text: string) => db.chatMessage.create({ data: { chatId, role: "step", text } });
 
-function describeTool(name: string, input: Record<string, unknown>, cwd: string) {
-  const rel = (p: unknown) => (typeof p === "string" ? path.relative(cwd, p) || p : "");
+function describeTool(name: string, input: Record<string, unknown>) {
+  const p = String(input.path ?? "");
   switch (name) {
-    case "Read": return `Read ${rel(input.file_path)}`;
-    case "Write": return `Wrote ${rel(input.file_path)}`;
-    case "Edit": case "MultiEdit": return `Edited ${rel(input.file_path)}`;
-    case "Bash": return `Ran ${String(input.command ?? "").slice(0, 200)}`;
-    case "Grep": return `Searched for ${String(input.pattern ?? "")}`;
-    case "Glob": return `Listed ${String(input.pattern ?? "")}`;
-    case "WebFetch": return `Fetched ${String(input.url ?? "")}`;
+    case "read_file": return `Read ${p}`;
+    case "write_file": return `Wrote ${p}`;
+    case "edit_file": return `Edited ${p}`;
+    case "run_command": return `Ran ${String(input.command ?? "").slice(0, 200)}`;
+    case "search": return `Searched for ${String(input.pattern ?? "")}`;
+    case "list_files": return `Listed ${p || "."}`;
     default: return name;
   }
 }
@@ -43,8 +36,9 @@ Rules:
 - When you need a decision, stop and ask. Give the options as a numbered list so the user can answer with a number.
 - Never push, publish, or touch the live theme. The user pushes the branch and opens the PR with a button.
 - Do not post anything to the task. If useful, end with a short draft reply the user could post, under the heading "Draft reply".
-- A Figma link is a design reference. ${process.env.FIGMA_TOKEN ? "FIGMA_TOKEN is set in the environment: you may call the Figma REST API with curl to read the frame." : "You cannot open Figma here, so ask for a screenshot if the design matters."}
-- Screenshots the user attaches are saved under ../uploads; read them with the Read tool.
+- Use the tools to read and change files. Paths are relative to the repo root. Look before you edit: read a file before changing it.
+- A Figma link is a design reference. ${process.env.FIGMA_TOKEN ? "FIGMA_TOKEN is set in the environment: you may call the Figma REST API with curl (run_command) to read the frame." : "You cannot open Figma here, so ask for a screenshot if the design matters."}
+- You cannot see images. If the user attaches screenshots, ask them to describe what matters in words.
 - Finish with what changed, which files, and what the user should check in the preview.
 
 The task, from the project tool:
@@ -76,31 +70,21 @@ export async function startBuild(chatId: string, prompt: string) {
 
   void (async () => {
     try {
-      await step(chatId, chat.sessionId ? "Resuming in the repo checkout" : `Cloning ${repo} on branch ${branch}`);
+      await step(chatId, `Opening ${repo} on branch ${branch}`);
       const cwd = await ensureCheckout(chatId, repo, branch);
       const standards = await fs.readFile(path.join(cwd, "docs/theme-standards.md"), "utf8").catch(() => "");
-      const stream = query({
-        prompt,
-        options: {
-          cwd,
-          model: MODEL,
-          resume: chat.sessionId ?? undefined,
-          abortController: abort,
-          settingSources: ["project"],
-          systemPrompt: { type: "preset", preset: "claude_code", append: systemAppend(ctx.text, chat.taskKey, standards) },
-          allowedTools: ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "WebFetch"],
-          canUseTool: async (name, input) => {
-            if (name === "Bash" && BLOCKED.some((re) => re.test(String(input.command ?? "")))) {
-              return { behavior: "deny", message: "Vision Build may not push, publish or delete outside the repo. The user does that." };
-            }
-            return { behavior: "allow" };
-          },
-        },
-      });
-      for await (const m of stream as AsyncIterable<SDKMessage>) await record(chatId, cwd, m);
+      const earlier = await db.chatMessage.findMany({ where: { chatId, role: { in: ["user", "assistant"] } }, orderBy: { createdAt: "asc" } });
+      const history: AiMessage[] = earlier.slice(0, -1).map((m) => ({ role: m.role as "user" | "assistant", content: m.text }));
+      const messages: AiMessage[] = [
+        { role: "system", content: systemAppend(ctx.text, chat.taskKey, standards) },
+        ...history,
+        { role: "user", content: prompt },
+      ];
+      await agentLoop(chatId, cwd, messages, abort.signal);
     } catch (e) {
       const aborted = abort.signal.aborted;
-      await db.chatMessage.create({ data: { chatId, role: "assistant", text: aborted ? "Stopped." : `The build failed: ${e instanceof Error ? e.message : String(e)}` } });
+      const text = aborted ? "Stopped." : e instanceof AiUnavailableError ? e.message : `The build failed: ${e instanceof Error ? e.message : String(e)}`;
+      await db.chatMessage.create({ data: { chatId, role: "assistant", text } });
       if (!aborted) console.error("Vision Build error", e);
     } finally {
       running.delete(chatId);
@@ -110,20 +94,21 @@ export async function startBuild(chatId: string, prompt: string) {
   })();
 }
 
-async function record(chatId: string, cwd: string, m: SDKMessage) {
-  if (m.type === "system" && "session_id" in m && m.session_id) {
-    await db.chat.update({ where: { id: chatId }, data: { sessionId: m.session_id } });
-  }
-  if (m.type === "assistant" && !m.parent_tool_use_id) {
-    for (const b of m.message.content) {
-      if (b.type === "tool_use") await step(chatId, describeTool(b.name, b.input as Record<string, unknown>, cwd));
-      else if (b.type === "text" && b.text.trim()) await db.chatMessage.create({ data: { chatId, role: "assistant", text: b.text } });
+/** Asks the model, runs the tools it calls, and repeats until it answers without a tool call. */
+async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], signal: AbortSignal) {
+  for (let i = 0; i < MAX_STEPS; i++) {
+    const res = await aiChat({ model: MODEL, messages, tools: TOOLS, temperature: 0.2, signal });
+    if (res.content.trim()) await db.chatMessage.create({ data: { chatId, role: "assistant", text: res.content } });
+    if (!res.toolCalls.length) return;
+    messages.push({ role: "assistant", content: res.content, toolCalls: res.toolCalls });
+    for (const call of res.toolCalls) {
+      if (signal.aborted) throw new Error("aborted");
+      await step(chatId, describeTool(call.name, call.arguments));
+      const out = await runTool(cwd, call.name, call.arguments);
+      messages.push({ role: "tool", toolName: call.name, content: out });
     }
   }
-  if (m.type === "result") {
-    await db.chat.update({ where: { id: chatId }, data: { sessionId: m.session_id, costUsd: { increment: m.total_cost_usd ?? 0 } } });
-    if (m.subtype !== "success") await db.chatMessage.create({ data: { chatId, role: "assistant", text: `Stopped early (${m.subtype.replaceAll("_", " ")}).` } });
-  }
+  await db.chatMessage.create({ data: { chatId, role: "assistant", text: `Stopped early (reached ${MAX_STEPS} steps). Send another message to continue.` } });
 }
 
 /** Copies plans/<KEY>-plan.md into the task as a draft plan when the build chat wrote one. */
