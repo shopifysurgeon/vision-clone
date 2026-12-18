@@ -24,7 +24,7 @@ const tasks: Seed[] = [
 ];
 
 async function main() {
-  await db.$transaction([db.plan.deleteMany(), db.activity.deleteMany(), db.pullRequest.deleteMany(), db.taskLink.deleteMany(), db.reviewer.deleteMany(), db.task.deleteMany(), db.member.deleteMany(), db.workspace.deleteMany(), db.user.deleteMany()]);
+  await db.$transaction([db.authSession.deleteMany(), db.owner.deleteMany(), db.plan.deleteMany(), db.activity.deleteMany(), db.pullRequest.deleteMany(), db.taskLink.deleteMany(), db.reviewer.deleteMany(), db.task.deleteMany(), db.member.deleteMany(), db.workspace.deleteMany(), db.user.deleteMany()]);
   const users: Record<string, Awaited<ReturnType<typeof db.user.create>>> = Object.fromEntries(await Promise.all(people.map(async (p) => [p.handle, await db.user.create({ data: p })])));
   const ws = await db.workspace.create({
     data: { slug: "northwind", name: "Northwind Supply", keyPrefix: "NWS", nextNumber: 34, description: "Sample client store workspace. Shopify theme work.", repo: "shopifysurgeon/vision-clone-sandbox-theme" },
