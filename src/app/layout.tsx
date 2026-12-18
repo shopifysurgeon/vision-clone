@@ -15,6 +15,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           </Link>
           <nav className="flex gap-5 text-sm text-mute">
             <Link href="/" className="font-semibold text-ink">Teams</Link>
+            <Link href="/settings" className="hover:text-ink">Settings</Link>
           </nav>
         </header>
         <main className="mx-auto max-w-[1500px] px-6 pb-16 pt-5">{children}</main>

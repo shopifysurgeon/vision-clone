@@ -9,10 +9,14 @@ export const workdir = () => path.resolve(process.env.VISION_WORKDIR ?? ".worksp
 export const repoDir = (chatId: string) => path.join(workdir(), chatId, "repo");
 export const uploadsDir = (chatId: string) => path.join(workdir(), chatId, "uploads");
 
-function remote(repo: string) {
-  const token = process.env.GITHUB_TOKEN;
-  return token ? `https://x-access-token:${token}@github.com/${repo}.git` : `https://github.com/${repo}.git`;
-}
+const remote = (repo: string) => `https://github.com/${repo}.git`;
+
+/**
+ * The token goes in a one-off header for each network command, never in the remote URL,
+ * so it isn't written to .git/config where the build chat's shell could read it.
+ */
+const auth = (token: string | null) =>
+  token ? ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`] : [];
 
 export async function git(cwd: string, ...args: string[]) {
   const { stdout } = await run("git", args, { cwd, maxBuffer: 20 * 1024 * 1024 });
@@ -20,17 +24,17 @@ export async function git(cwd: string, ...args: string[]) {
 }
 
 /** Clones the workspace repo for this chat once, on branch task/<KEY>. */
-export async function ensureCheckout(chatId: string, repo: string, branch: string) {
+export async function ensureCheckout(chatId: string, repo: string, branch: string, token: string | null) {
   const dir = repoDir(chatId);
   try {
     await fs.access(path.join(dir, ".git"));
     return dir;
   } catch {}
   await fs.mkdir(path.dirname(dir), { recursive: true });
-  await run("git", ["clone", "--depth", "50", remote(repo), dir], { maxBuffer: 50 * 1024 * 1024 });
-  const remoteHas = await git(dir, "ls-remote", "--heads", "origin", branch);
+  await run("git", [...auth(token), "clone", "--depth", "50", remote(repo), dir], { maxBuffer: 50 * 1024 * 1024 });
+  const remoteHas = await git(dir, ...auth(token), "ls-remote", "--heads", "origin", branch);
   if (remoteHas) {
-    await git(dir, "fetch", "--depth", "50", "origin", `${branch}:${branch}`);
+    await git(dir, ...auth(token), "fetch", "--depth", "50", "origin", `${branch}:${branch}`);
     await git(dir, "checkout", branch);
   } else {
     await git(dir, "checkout", "-b", branch);
@@ -41,17 +45,16 @@ export async function ensureCheckout(chatId: string, repo: string, branch: strin
 }
 
 /** Commits any changes and pushes the task branch. Never pushes main. */
-export async function commitAndPush(dir: string, branch: string, message: string) {
+export async function commitAndPush(dir: string, branch: string, message: string, token: string | null) {
   if (/^(main|master)$/.test(branch)) throw new Error("Refusing to push to the default branch");
   await git(dir, "add", "-A");
   const status = await git(dir, "status", "--porcelain");
   if (status) await git(dir, "commit", "-m", message);
-  await git(dir, "push", "-u", "origin", branch);
+  await git(dir, ...auth(token), "push", "-u", "origin", branch);
 }
 
-export async function openPullRequest(repo: string, branch: string, title: string, body: string) {
-  const token = process.env.GITHUB_TOKEN;
-  if (!token) throw new Error("GITHUB_TOKEN is not set");
+export async function openPullRequest(repo: string, branch: string, title: string, body: string, token: string | null) {
+  if (!token) throw new Error("GitHub isn't connected for this workspace. Connect it under Connections.");
   const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" };
   const owner = repo.split("/")[0];
   const existing = await fetch(`https://api.github.com/repos/${repo}/pulls?head=${owner}:${branch}&state=open`, { headers }).then((r) => r.json());

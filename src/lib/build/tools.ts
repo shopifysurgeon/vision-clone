@@ -34,9 +34,17 @@ function inside(cwd: string, p: unknown) {
 }
 const clip = (s: string) => (s.length > MAX_OUT ? s.slice(0, MAX_OUT) + `\n… (${s.length - MAX_OUT} more characters cut)` : s);
 
-function sh(command: string, cwd: string) {
+// Tokens the app holds are not passed to the model's shell, except the ones a build is given on purpose.
+const HIDDEN_ENV = ["GITHUB_TOKEN", "FIGMA_TOKEN", "VISION_SECRET_KEY", "DATABASE_URL"];
+function shellEnv(extra: Record<string, string>) {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of HIDDEN_ENV) delete env[k];
+  return { ...env, ...extra };
+}
+
+function sh(command: string, cwd: string, extraEnv: Record<string, string> = {}) {
   return new Promise<string>((resolve) => {
-    exec(command, { cwd, timeout: 120_000, maxBuffer: 4 * 1024 * 1024, shell: "/bin/bash" }, (err, stdout, stderr) => {
+    exec(command, { cwd, env: shellEnv(extraEnv), timeout: 120_000, maxBuffer: 4 * 1024 * 1024, shell: "/bin/bash" }, (err, stdout, stderr) => {
       const out = [stdout, stderr].filter(Boolean).join("\n").trim();
       resolve(err && !out ? `Error: ${err.message}` : (err ? `Exit code ${err.code ?? "?"}\n` : "") + (out || "(no output)"));
     });
@@ -53,7 +61,7 @@ async function walk(dir: string, root: string, out: string[]) {
 }
 
 /** Runs one tool call and returns text for the model. Errors are returned, not thrown, so the model can recover. */
-export async function runTool(cwd: string, name: string, args: Record<string, unknown>): Promise<string> {
+export async function runTool(cwd: string, name: string, args: Record<string, unknown>, env: Record<string, string> = {}): Promise<string> {
   try {
     switch (name) {
       case "list_files": {
@@ -89,7 +97,7 @@ export async function runTool(cwd: string, name: string, args: Record<string, un
       case "run_command": {
         const command = String(args.command ?? "");
         if (BLOCKED.some((re) => re.test(command))) return "Refused: Vision Build may not push, publish or delete outside the repo. The user does that.";
-        return clip(await sh(command, cwd));
+        return clip(await sh(command, cwd, env));
       }
       default:
         return `Unknown tool ${name}. Use one of: ${TOOLS.map((t) => t.name).join(", ")}.`;
