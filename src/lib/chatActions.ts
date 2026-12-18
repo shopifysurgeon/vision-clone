@@ -5,6 +5,8 @@ import { db } from "./db";
 import { taskContext } from "./taskContext";
 import { STATUSES } from "./status";
 import { addComment, moveTask, setAssignee, updateDescription } from "./actions";
+import { connectionsSummary } from "./integrations/summary";
+import { currentUser } from "./session";
 
 const MODEL = process.env.VISION_CHAT_MODEL ?? DEFAULT_MODEL;
 
@@ -24,10 +26,11 @@ const SYSTEM = `You are Vision Chat, the assistant inside an agency's project ma
 Your role is conversation about the task the user has open: read it, explain it, answer questions, help plan the work in words, and draft updates to post on the task. Use only the task data you are given.
 You do not build. You cannot read or change the theme code, run commands or open pull requests. When the user wants code read, changed or checked, say that the Build tab does that (it works on the theme repo on its own branch), and offer a short brief they can paste there.
 Never invent file names, commands or facts that are not in the task data.
+You are also told what the workspace is connected to (Shopify store, GitHub, Figma). When asked, give the exact store address or account from that list, or say plainly that nothing is connected. The workspace name is not a store.
 Lead with the answer. Be short and concrete: name people, dates, PR numbers and what is still open.
 When it helps, use sections such as "Still on you" and "Unverified". Say plainly what you cannot see (Figma, Slack, email, the live store).
 You cannot change anything yourself. When a change to the task would help, suggest it as an action; the user decides by clicking.
-When you suggest actions, include one that dismisses ("Leave it for now").
+Suggest actions only when a change to the task would help; for a plain question return no actions. When you do suggest actions, add one that dismisses ("Leave it for now").
 Reply with JSON only: {"answer": "<Markdown>", "actions": [{"label": "...", "type": "...", "value": "..."}]}.`;
 
 export type ChatView = { id: string; title: string; messages: { id: string; role: string; text: string; actions: ChatAction[]; done: number[] }[] };
@@ -60,6 +63,8 @@ export async function askVisionChat(taskKey: string, chatId: string | null, ques
   await db.chatMessage.create({ data: { chatId: chat.id, role: "user", text: q } });
 
   const ctx = await taskContext(taskKey);
+  const me = await currentUser().catch(() => null);
+  const connections = await connectionsSummary(ctx.task.workspaceId, me?.id ?? null);
   const history: AiMessage[] = chat.messages.map((m) => ({ role: m.role as "user" | "assistant", content: m.text }));
   try {
     const res = await aiChat({
@@ -69,14 +74,14 @@ export async function askVisionChat(taskKey: string, chatId: string | null, ques
       think: false, // a conversation reply doesn't need the slow reasoning pass
       messages: [
         { role: "system", content: SYSTEM },
-        { role: "user", content: `Team handles: ${ctx.people.map((p) => `${p.handle} = ${p.name}`).join(", ")}\n\nThe page the user has open:\n\n${ctx.text}` },
+        { role: "user", content: `Team handles: ${ctx.people.map((p) => `${p.handle} = ${p.name}`).join(", ")}\n\n${connections}\n\nThe page the user has open:\n\n${ctx.text}` },
         { role: "assistant", content: "I have the task open. What would you like to know?" },
         ...history,
         { role: "user", content: q },
       ],
     });
     const out = parseReply(res.content);
-    await db.chatMessage.create({ data: { chatId: chat.id, role: "assistant", text: out.answer, actions: JSON.stringify(out.actions.slice(0, 4)) } });
+    await db.chatMessage.create({ data: { chatId: chat.id, role: "assistant", text: out.answer, actions: JSON.stringify(usefulActions(out.actions)) } });
   } catch (e) {
     console.error("Vision Chat error", e);
     const msg = e instanceof AiUnavailableError ? e.message : `Vision Chat failed: ${e instanceof Error ? e.message : String(e)}`;
@@ -96,6 +101,9 @@ function parseReply(raw: string): z.infer<typeof Reply> {
   const actions = Array.isArray(o.actions) ? o.actions.flatMap((a) => { const r = Action.safeParse(a); return r.success ? [r.data] : []; }) : [];
   return { answer: typeof o.answer === "string" && o.answer.trim() ? o.answer : raw, actions };
 }
+
+/** A lone "Leave it for now" button has nothing to leave: drop it. */
+const usefulActions = (a: ChatAction[]) => (a.some((x) => x.type !== "dismiss") ? a.slice(0, 4) : []);
 
 /** Runs a suggested action after the user clicks it. */
 export async function runChatAction(messageId: string, index: number) {

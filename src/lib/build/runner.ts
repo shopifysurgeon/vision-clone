@@ -6,6 +6,7 @@ import { chat as aiChat, AiUnavailableError, DEFAULT_MODEL, type AiMessage } fro
 import { TOOLS, runTool } from "./tools";
 import { taskContext } from "../taskContext";
 import { ensureCheckout, git } from "./git";
+import { connectionsSummary } from "../integrations/summary";
 import { checkReply, relevantFiles, repoMap, stripThinking } from "./grounding";
 import { getToken } from "../integrations/store";
 import { currentUser } from "../session";
@@ -34,7 +35,7 @@ function describeTool(name: string, input: Record<string, unknown>) {
   }
 }
 
-export function systemPrompt(o: { taskText: string; key: string; standards: string; hasFigma: boolean; map: string; relevant: string }) {
+export function systemPrompt(o: { taskText: string; key: string; standards: string; hasFigma: boolean; map: string; relevant: string; connections: string }) {
   return `You are Vision Build, a careful Shopify theme developer working on one task for an agency.
 You work in a git checkout of the client's theme, on branch task/${o.key}. The current directory is the repo root.
 
@@ -68,6 +69,9 @@ Only if you need a decision: numbered options the user can answer with a number.
 ## Draft reply
 Optional in any reply: under this heading, two or three sentences the user could post on the task as an update. Leave the heading out otherwise.
 Do not write a "Changed files" section: Vision adds it from git.
+
+${o.connections}
+When asked what store, repo or accounts you work with, answer from this list exactly. You never call the Shopify store yourself.
 
 The task, from the project tool:
 ${o.taskText}
@@ -117,7 +121,7 @@ export async function startBuild(chatId: string, prompt: string) {
       const earlier = await db.chatMessage.findMany({ where: { chatId, role: { in: ["user", "assistant"] } }, orderBy: { createdAt: "asc" } });
       const history: AiMessage[] = earlier.slice(0, -1).map((m) => ({ role: m.role as "user" | "assistant", content: m.text }));
       const messages: AiMessage[] = [
-        { role: "system", content: systemPrompt({ taskText: ctx.text, key: chat.taskKey, standards, hasFigma: !!figmaToken, map, relevant }) },
+        { role: "system", content: systemPrompt({ taskText: ctx.text, key: chat.taskKey, standards, hasFigma: !!figmaToken, map, relevant, connections: await connectionsSummary(ctx.task.workspaceId, me.id) }) },
         ...history,
         { role: "user", content: prompt },
       ];
