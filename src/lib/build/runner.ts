@@ -12,6 +12,8 @@ import { currentUser } from "../session";
 
 const MODEL = process.env.VISION_BUILD_MODEL ?? DEFAULT_MODEL;
 const NUM_CTX = Number(process.env.VISION_BUILD_NUM_CTX ?? 32768);
+// Reasoning before each step makes small models far more careful, at the cost of speed. VISION_BUILD_THINK=false turns it off.
+const THINK = process.env.VISION_BUILD_THINK !== "false";
 // How many times the runner sends an answer back to the model to fix made-up commands or files.
 const MAX_FIXES = 2;
 const MAX_STEPS = Number(process.env.VISION_BUILD_MAX_STEPS ?? 40);
@@ -36,11 +38,16 @@ function systemPrompt(o: { taskText: string; key: string; standards: string; has
   return `You are Vision Build, a careful Shopify theme developer working on one task for an agency.
 You work in a git checkout of the client's theme, on branch task/${o.key}. The current directory is the repo root.
 
-How to work, in this order:
-1. Read the task below and the theme standards below. They are already loaded: do not ask for them.
-2. Before you answer anything, inspect the real files with the tools: read the template, section and block files the task touches (start with "Files that may matter" below). Never describe a file you have not read.
-3. Then do the work the user asked for. If they ask a question, answer it from what you found. If they ask for a plan, write it to plans/${o.key}-plan.md with write_file. If they ask you to build, edit the files.
-4. End with one final answer in the format below.
+Your role: you do everything Vision Chat does (read the task, explain it, answer questions, suggest what to post on the task) and you also do the development work: read the theme, plan, edit files and run checks, ready for the user to push.
+Match your reply to what the user asked:
+- A question or a request to explain ("what is this task?", "do you know what to do here?"): answer in plain sentences, like a colleague. Ground it in the task and in the theme files you read. Say what you would do, what is missing, and ask the user to say "go" or answer your questions. Do not edit files for a question.
+- A request to plan: write the plan to plans/${o.key}-plan.md with write_file, then use the build format below.
+- A request to build or change something: edit the files, run \`shopify theme check\` if you changed Liquid or JSON, then use the build format below.
+
+How to work:
+1. The task and the theme standards are below. Do not ask for them.
+2. Before you talk about the theme, look at it with the tools: read the template, section and block files the task touches (start with "Files that may matter" below). Never describe a file you have not read.
+3. If something the task needs is missing (which products, the new photos, a design), say exactly what is missing instead of guessing.
 
 Facts about Shopify themes (Online Store 2.0, Horizon):
 - A theme has only these folders: templates, sections, blocks, snippets, layout, config, assets, locales. There is no pages/ folder and no product.liquid file.
@@ -50,9 +57,8 @@ Facts about Shopify themes (Online Store 2.0, Horizon):
 - Never push, publish or touch the live theme. The user pushes the branch with a button. Do not post to the task.
 - ${o.hasFigma ? "FIGMA_TOKEN is set: you may read a Figma frame with run_command and curl -H \"Authorization: Bearer $FIGMA_TOKEN\" \"https://api.figma.com/v1/files/<key>/nodes?ids=<node-id>\"." : "You cannot open Figma links here. Ask for a screenshot if the design matters."}
 - You cannot see images. If the user attaches screenshots, ask them to describe what matters.
-- If something the task needs is missing (which products, the new photos, a design), say exactly what is missing in "Questions" instead of guessing.
 
-Final answer format (Markdown, these headings, in this order, nothing before the first heading):
+Build format, for plans and changes (Markdown, these headings, in this order, nothing before the first heading):
 ## Plan
 Numbered steps that name real files from the repo, or what you did.
 ## Check in the preview
@@ -60,7 +66,7 @@ Bullets: what to look at, on which template.
 ## Questions
 Only if you need a decision: numbered options the user can answer with a number. Leave the heading out otherwise.
 ## Draft reply
-Optional: two or three sentences the user could post on the task. Leave the heading out otherwise.
+Optional in any reply: under this heading, two or three sentences the user could post on the task as an update. Leave the heading out otherwise.
 Do not write a "Changed files" section: Vision adds it from git.
 
 The task, from the project tool:
@@ -137,8 +143,9 @@ export async function startBuild(chatId: string, prompt: string) {
 async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], signal: AbortSignal, env: Record<string, string>) {
   let toolsUsed = 0;
   let fixes = 0;
+  const before = await changedFiles(cwd);
   for (let i = 0; i < MAX_STEPS; i++) {
-    const res = await aiChat({ model: MODEL, messages, tools: TOOLS, temperature: 0.2, numCtx: NUM_CTX, signal });
+    const res = await aiChat({ model: MODEL, messages, tools: TOOLS, temperature: 0.2, numCtx: NUM_CTX, think: THINK, signal });
     const content = stripThinking(res.content);
     if (res.toolCalls.length) {
       if (content) await step(chatId, content.split("\n")[0].slice(0, 200));
@@ -153,9 +160,10 @@ async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], sig
       continue;
     }
 
-    const problems = toolsUsed === 0
-      ? ["You answered without reading any file. Use read_file, list_files or search on the files the task touches first, then answer."]
-      : await checkReply(cwd, content);
+    const changed = await changedFiles(cwd);
+    const problems = toolsUsed === 0 && (mentionsTheme(content) || i === 0)
+      ? ["You answered without looking at the theme. Use read_file, list_files or search on the files the task touches first, then answer."]
+      : await checkReply(cwd, content, { built: changed !== before });
     if (problems.length && fixes < MAX_FIXES) {
       fixes++;
       await step(chatId, `Checked the answer: ${problems.length} problem${problems.length > 1 ? "s" : ""}, asking for a fix`);
@@ -163,7 +171,7 @@ async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], sig
       messages.push({ role: "user", content: `Fix these problems and answer again in the required format:\n${problems.map((p) => `- ${p}`).join("\n")}` });
       continue;
     }
-    await db.chatMessage.create({ data: { chatId, role: "assistant", text: (content || "(no answer)") + (await changedFiles(cwd)) } });
+    await db.chatMessage.create({ data: { chatId, role: "assistant", text: (content || "(no answer)") + changed } });
     return;
   }
   await db.chatMessage.create({ data: { chatId, role: "assistant", text: `Stopped early (reached ${MAX_STEPS} steps). Send another message to continue.` } });
@@ -173,8 +181,10 @@ async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], sig
 async function changedFiles(cwd: string) {
   const status = await git(cwd, "status", "--porcelain").catch(() => "");
   const files = status.split("\n").filter(Boolean).map((l) => `- \`${l.slice(3)}\`${l.startsWith("??") ? " (new)" : ""}`);
-  return `\n\n## Changed files\n${files.length ? files.join("\n") : "None yet."}`;
+  return files.length ? `\n\n## Changed files\n${files.join("\n")}` : "";
 }
+
+const mentionsTheme = (s: string) => /\b(templates|sections|blocks|snippets|layout|config)\/|\.liquid\b|shopify\s+theme/i.test(s);
 
 /** Copies plans/<KEY>-plan.md into the task as a draft plan when the build chat wrote one. */
 async function savePlan(chatId: string) {

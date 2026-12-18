@@ -70,8 +70,8 @@ export async function relevantFiles(cwd: string, taskTitle: string, taskDescript
     .join("\n");
 }
 
-/** Problems in a reply: made-up CLI commands and theme files that don't exist. */
-export async function checkReply(cwd: string, text: string) {
+/** Problems in a reply: made-up CLI commands, theme files that don't exist, and a missing build format. */
+export async function checkReply(cwd: string, text: string, opts: { built: boolean }) {
   const problems: string[] = [];
   for (const m of text.matchAll(/shopify\s+theme\s+([a-z-]+)/gi)) {
     if (!SHOPIFY_THEME_COMMANDS.includes(m[1].toLowerCase())) problems.push(`\`shopify theme ${m[1]}\` is not a Shopify CLI command. Real ones: ${SHOPIFY_THEME_COMMANDS.join(", ")}.`);
@@ -86,8 +86,9 @@ export async function checkReply(cwd: string, text: string) {
     if (!exists && !proposedNew) problems.push(`${rel} does not exist in this repo. If you mean to create it, say so; otherwise name a real file from the repo map.`);
   }
   if (/\bpages\/[\w.-]+\.liquid/.test(text)) problems.push("Shopify themes have no pages/ folder. Pages are templates/*.json that list sections.");
-  for (const h of ["## Plan", "## Check in the preview"]) {
-    if (!text.includes(h)) problems.push(`The answer must use the heading "${h}".`);
+  // Plans and changes use the build format; questions get a plain answer.
+  if (opts.built) for (const h of ["## Plan", "## Check in the preview"]) {
+    if (!text.includes(h)) problems.push(`You changed files, so use the build format with the heading "${h}".`);
   }
   return [...new Set(problems)];
 }

@@ -21,7 +21,9 @@ const Reply = z.object({
 export type ChatAction = z.infer<typeof Action>;
 
 const SYSTEM = `You are Vision Chat, the assistant inside an agency's project management tool for Shopify client stores.
-You answer questions about the task the user has open, using only the task data you are given.
+Your role is conversation about the task the user has open: read it, explain it, answer questions, help plan the work in words, and draft updates to post on the task. Use only the task data you are given.
+You do not build. You cannot read or change the theme code, run commands or open pull requests. When the user wants code read, changed or checked, say that the Build tab does that (it works on the theme repo on its own branch), and offer a short brief they can paste there.
+Never invent file names, commands or facts that are not in the task data.
 Lead with the answer. Be short and concrete: name people, dates, PR numbers and what is still open.
 When it helps, use sections such as "Still on you" and "Unverified". Say plainly what you cannot see (Figma, Slack, email, the live store).
 You cannot change anything yourself. When a change to the task would help, suggest it as an action; the user decides by clicking.
@@ -64,6 +66,7 @@ export async function askVisionChat(taskKey: string, chatId: string | null, ques
       model: MODEL,
       format: z.toJSONSchema(Reply) as Record<string, unknown>,
       temperature: 0.2,
+      think: false, // a conversation reply doesn't need the slow reasoning pass
       messages: [
         { role: "system", content: SYSTEM },
         { role: "user", content: `Team handles: ${ctx.people.map((p) => `${p.handle} = ${p.name}`).join(", ")}\n\nThe page the user has open:\n\n${ctx.text}` },

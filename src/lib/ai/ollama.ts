@@ -26,6 +26,7 @@ export async function chat(req: AiChatRequest): Promise<AiChatResult> {
       ...(m.toolName ? { tool_name: m.toolName } : {}),
     })),
     ...(req.format ? { format: req.format } : {}),
+    ...(req.think !== undefined ? { think: req.think } : {}),
     ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: "function", function: t })) } : {}),
     options: { num_ctx: req.numCtx ?? NUM_CTX, ...(req.temperature !== undefined ? { temperature: req.temperature } : {}) },
   };
@@ -46,6 +47,9 @@ export async function chat(req: AiChatRequest): Promise<AiChatResult> {
     const text = await res.text().catch(() => "");
     if (res.status === 404 && /model/i.test(text)) {
       throw new AiUnavailableError(`Ollama doesn't have the model "${model}". Run \`ollama pull ${model}\`, or set OLLAMA_MODEL in .env to a model you have.`);
+    }
+    if (res.status === 400 && /does not support thinking/i.test(text) && req.think !== undefined) {
+      return chat({ ...req, think: undefined }); // e.g. llama3.2: ask again without the reasoning switch
     }
     if (res.status === 400 && /does not support tools/i.test(text)) {
       throw new AiUnavailableError(`The model "${model}" can't use tools. Pick a model with tool support for the build chat (for example qwen3:14b) via VISION_BUILD_MODEL.`);
