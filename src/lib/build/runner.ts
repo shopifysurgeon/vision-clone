@@ -34,7 +34,7 @@ function describeTool(name: string, input: Record<string, unknown>) {
   }
 }
 
-function systemPrompt(o: { taskText: string; key: string; standards: string; hasFigma: boolean; map: string; relevant: string }) {
+export function systemPrompt(o: { taskText: string; key: string; standards: string; hasFigma: boolean; map: string; relevant: string }) {
   return `You are Vision Build, a careful Shopify theme developer working on one task for an agency.
 You work in a git checkout of the client's theme, on branch task/${o.key}. The current directory is the repo root.
 
@@ -140,8 +140,8 @@ export async function startBuild(chatId: string, prompt: string) {
  * The final answer is checked first: an answer given before any file was read, or one that
  * names made-up commands or files, goes back to the model with the problems listed.
  */
-async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], signal: AbortSignal, env: Record<string, string>) {
-  let toolsUsed = 0;
+export async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], signal: AbortSignal, env: Record<string, string>) {
+  let toolsUsed = 0; // reads of the theme; running a check alone doesn't count as looking
   let fixes = 0;
   const before = await changedFiles(cwd);
   for (let i = 0; i < MAX_STEPS; i++) {
@@ -155,13 +155,13 @@ async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], sig
         await step(chatId, describeTool(call.name, call.arguments));
         const out = await runTool(cwd, call.name, call.arguments, env);
         messages.push({ role: "tool", toolName: call.name, content: out });
-        toolsUsed++;
+        if (["read_file", "search", "list_files"].includes(call.name)) toolsUsed++;
       }
       continue;
     }
 
     const changed = await changedFiles(cwd);
-    const problems = toolsUsed === 0 && (mentionsTheme(content) || i === 0)
+    const problems = toolsUsed === 0
       ? ["You answered without looking at the theme. Use read_file, list_files or search on the files the task touches first, then answer."]
       : await checkReply(cwd, content, { built: changed !== before });
     if (problems.length && fixes < MAX_FIXES) {
@@ -183,8 +183,6 @@ async function changedFiles(cwd: string) {
   const files = status.split("\n").filter(Boolean).map((l) => `- \`${l.slice(3)}\`${l.startsWith("??") ? " (new)" : ""}`);
   return files.length ? `\n\n## Changed files\n${files.join("\n")}` : "";
 }
-
-const mentionsTheme = (s: string) => /\b(templates|sections|blocks|snippets|layout|config)\/|\.liquid\b|shopify\s+theme/i.test(s);
 
 /** Copies plans/<KEY>-plan.md into the task as a draft plan when the build chat wrote one. */
 async function savePlan(chatId: string) {
