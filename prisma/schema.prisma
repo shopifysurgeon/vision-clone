@@ -34,6 +34,7 @@ model User {
   activity  Activity[]
   connections Connection[] @relation("owner")
   connected   Connection[] @relation("connectedBy")
+  owner       Owner?
 }
 
 model Member {
@@ -189,4 +190,24 @@ model Connection {
   updatedAt        DateTime   @updatedAt
   @@index([provider, workspaceId])
   @@index([provider, userId])
+}
+
+/// The one account that can sign in. Created on the /setup page while this table is empty.
+model Owner {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String   // scrypt, salted (see src/lib/auth/password.ts)
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId       String   @unique
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+/// A signed-in browser. The cookie carries the id, signed; deleting the row signs that browser out.
+model AuthSession {
+  id        String   @id
+  expiresAt DateTime
+  userAgent String?
+  createdAt DateTime @default(now())
+  @@index([expiresAt])
 }

@@ -1,38 +1,10 @@
 import "server-only";
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
+import { secretKey } from "./secretKey";
 
-// Secrets and tokens are encrypted with AES-256-GCM before they go in the database.
-// The key comes from VISION_SECRET_KEY (64 hex characters) if set; otherwise one is
-// generated on first run into .vision/secret.key (gitignored). Losing that file means
-// every connection has to be made again.
-let cached: Buffer | null = null;
-
-function key(): Buffer {
-  if (cached) return cached;
-  const fromEnv = process.env.VISION_SECRET_KEY;
-  if (fromEnv) {
-    if (!/^[0-9a-f]{64}$/i.test(fromEnv)) throw new Error("VISION_SECRET_KEY must be 64 hex characters");
-    return (cached = Buffer.from(fromEnv, "hex"));
-  }
-  const file = path.resolve(".vision", "secret.key");
-  try {
-    cached = Buffer.from(fs.readFileSync(file, "utf8").trim(), "hex");
-  } catch {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const fresh = crypto.randomBytes(32);
-    try {
-      fs.writeFileSync(file, fresh.toString("hex"), { mode: 0o600, flag: "wx" });
-      cached = fresh;
-    } catch {
-      // Another request wrote it first: use that one.
-      cached = Buffer.from(fs.readFileSync(file, "utf8").trim(), "hex");
-    }
-  }
-  if (cached.length !== 32) throw new Error(`${file} is not a valid key`);
-  return cached;
-}
+// Secrets and tokens are encrypted with AES-256-GCM before they go in the database,
+// with the key from secretKey.ts.
+const key = secretKey;
 
 export function encrypt(plain: string): string {
   const iv = crypto.randomBytes(12);

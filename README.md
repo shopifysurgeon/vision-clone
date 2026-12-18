@@ -17,6 +17,20 @@ npm run setup   # creates the SQLite database and loads sample tasks
 npm run dev     # http://localhost:3000
 ```
 
+## Sign in (owner only)
+
+The app has exactly one account, the owner's, and no sign-up. Every page, API route and chat (task chat and build chat included) needs you to be signed in; anything else is sent to `/login`, and API calls get a `401`.
+
+**First run:** open the app and you land on `/setup`. Enter the setup code, then your name, email and a password (12+ characters). The code is printed in the terminal running the app and saved in `.vision/setup-code`, so only someone with access to the machine can create the account, even if the app is already reachable through a tunnel. `/setup` stops working once the account exists. You take over the sample lead user, so existing connections stay yours.
+
+- **Where it's stored:** the email and a salted scrypt hash of the password are in the app's own SQLite database (`prisma/dev.db`, tables `Owner` and `AuthSession`). The password itself is never stored, and never goes in `.env` or git.
+- **Sessions:** a signed, httpOnly cookie (`SameSite=Lax`, `Secure` over https) that lasts 30 days. **Sign out** is in the top bar; signing out ends that session on the server too.
+- **Wrong passwords:** after 5 wrong tries from one address (or 30 from all addresses) sign-in pauses for 15 minutes. Behind a Cloudflare tunnel the visitor's real address comes from Cloudflare's `CF-Connecting-IP` header.
+- **Forgot the password:** on the machine running the app, run `npm run owner:reset`, then open `/setup` again with the new code from the terminal. Tasks and connections stay.
+- **Shopify, Figma and GitHub sign-ins** still work: their callbacks come back to your signed-in browser.
+- **Already running an older copy?** Run `npm run db:push` once to add the new tables. Re-running `npm run setup` reloads the sample data and removes the account, so you'd set it up again.
+- The cookie signing key is derived from the same `.vision/secret.key` (or `VISION_SECRET_KEY`) that encrypts tokens. Changing it signs you out.
+
 ### AI: a local Ollama server
 
 Both chats run on [Ollama](https://ollama.com) on your own machine, so there is no API key and no per-token cost. **Ollama must be running for the AI features to work**; the board and task pages work without it.
@@ -64,7 +78,7 @@ Then open a workspace, click **Connections**, enter the store's `*.myshopify.com
 
 The build chat runs inside the Next.js server process and works through a small set of file and shell tools confined to its checkout, so use `npm run dev` or `npm start` on a machine or server that stays up (not a serverless host). It may not run `git push`, `shopify theme publish` or a push to the live theme.
 
-Signing in to Vision Clone itself isn't built yet. For now every change, and every connection, is made as the sample lead user.
+Every change and every connection is made as the owner.
 
 ## Stack
 
