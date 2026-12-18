@@ -91,7 +91,7 @@ export function BuildPanel({ taskKey }: { taskKey: string }) {
           ) : (
             <div key={g.m.id} className="mb-4 text-[14.5px] [&_code]:rounded [&_code]:bg-soft [&_code]:px-1 [&_h2]:mt-3 [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:font-semibold [&_li]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_table]:my-2 [&_td]:border [&_td]:border-line [&_td]:px-2 [&_th]:border [&_th]:border-line [&_th]:px-2 [&_ul]:list-disc [&_ul]:pl-5">
               <Markdown>{g.m.text}</Markdown>
-              {/draft reply/i.test(g.m.text) && !live && (
+              {/^#+\s*Draft reply\s*$/im.test(g.m.text) && !live && (
                 <button className="mt-1 rounded-full border border-line px-3 py-1 text-sm hover:bg-soft" disabled={busy}
                   onClick={() => start(async () => { setChat(await postBuildReply(chat!.id, g.m.id)); router.refresh(); })}>Post the draft reply to the task</button>
               )}

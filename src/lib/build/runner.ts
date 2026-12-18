@@ -5,11 +5,15 @@ import { db } from "../db";
 import { chat as aiChat, AiUnavailableError, DEFAULT_MODEL, type AiMessage } from "../ai";
 import { TOOLS, runTool } from "./tools";
 import { taskContext } from "../taskContext";
-import { ensureCheckout } from "./git";
+import { ensureCheckout, git } from "./git";
+import { checkReply, relevantFiles, repoMap, stripThinking } from "./grounding";
 import { getToken } from "../integrations/store";
 import { currentUser } from "../session";
 
 const MODEL = process.env.VISION_BUILD_MODEL ?? DEFAULT_MODEL;
+const NUM_CTX = Number(process.env.VISION_BUILD_NUM_CTX ?? 32768);
+// How many times the runner sends an answer back to the model to fix made-up commands or files.
+const MAX_FIXES = 2;
 const MAX_STEPS = Number(process.env.VISION_BUILD_MAX_STEPS ?? 40);
 const running = new Map<string, AbortController>();
 
@@ -28,26 +32,48 @@ function describeTool(name: string, input: Record<string, unknown>) {
   }
 }
 
-function systemAppend(taskText: string, key: string, standards: string, hasFigma: boolean) {
-  return `You are Vision Build, working on one task for an agency that builds Shopify themes.
-You work in a checkout of the client's theme repo, on branch task/${key}. The current directory is the repo root.
+function systemPrompt(o: { taskText: string; key: string; standards: string; hasFigma: boolean; map: string; relevant: string }) {
+  return `You are Vision Build, a careful Shopify theme developer working on one task for an agency.
+You work in a git checkout of the client's theme, on branch task/${o.key}. The current directory is the repo root.
 
-Rules:
-- Read docs/theme-standards.md first and follow it. Reuse existing blocks, sections and snippets before writing new ones.
-- When asked for a plan, write it to plans/${key}-plan.md as a short step-by-step Markdown plan grounded in the actual files, then summarise it.
-- When you need a decision, stop and ask. Give the options as a numbered list so the user can answer with a number.
-- Never push, publish, or touch the live theme. The user pushes the branch and opens the PR with a button.
-- Do not post anything to the task. If useful, end with a short draft reply the user could post, under the heading "Draft reply".
-- Use the tools to read and change files. Paths are relative to the repo root. Look before you edit: read a file before changing it.
-- A Figma link is a design reference. ${hasFigma ? "FIGMA_TOKEN is set in the environment: you may call the Figma REST API with curl (run_command), e.g. curl -H \"Authorization: Bearer $FIGMA_TOKEN\" \"https://api.figma.com/v1/files/<key>/nodes?ids=<node-id>\", to read the frame." : "You cannot open Figma here, so ask for a screenshot if the design matters."}
-- You cannot see images. If the user attaches screenshots, ask them to describe what matters in words.
-- Finish with what changed, which files, and what the user should check in the preview.
+How to work, in this order:
+1. Read the task below and the theme standards below. They are already loaded: do not ask for them.
+2. Before you answer anything, inspect the real files with the tools: read the template, section and block files the task touches (start with "Files that may matter" below). Never describe a file you have not read.
+3. Then do the work the user asked for. If they ask a question, answer it from what you found. If they ask for a plan, write it to plans/${o.key}-plan.md with write_file. If they ask you to build, edit the files.
+4. End with one final answer in the format below.
+
+Facts about Shopify themes (Online Store 2.0, Horizon):
+- A theme has only these folders: templates, sections, blocks, snippets, layout, config, assets, locales. There is no pages/ folder and no product.liquid file.
+- A page type is a JSON template in templates/, e.g. templates/product.json, that lists sections and their blocks. An alternate template for some products is templates/product.<name>.json, assigned to those products in the Shopify admin.
+- Horizon's product page is the product-information section with the _product-media-gallery block. Product photos are the product's media in the Shopify admin (Products > product > Media); theme code renders them but does not store them. Images picked in the theme editor are image_picker settings saved in template JSON.
+- The only tools you have are: ${["list_files", "read_file", "write_file", "edit_file", "search", "run_command"].join(", ")}. Shopify CLI commands that exist: shopify theme check, dev, pull, push, list, info, share, package, open, profile, console. You may run only \`shopify theme check\` and \`shopify theme package\` yourself. Never invent a command or a tool.
+- Never push, publish or touch the live theme. The user pushes the branch with a button. Do not post to the task.
+- ${o.hasFigma ? "FIGMA_TOKEN is set: you may read a Figma frame with run_command and curl -H \"Authorization: Bearer $FIGMA_TOKEN\" \"https://api.figma.com/v1/files/<key>/nodes?ids=<node-id>\"." : "You cannot open Figma links here. Ask for a screenshot if the design matters."}
+- You cannot see images. If the user attaches screenshots, ask them to describe what matters.
+- If something the task needs is missing (which products, the new photos, a design), say exactly what is missing in "Questions" instead of guessing.
+
+Final answer format (Markdown, these headings, in this order, nothing before the first heading):
+## Plan
+Numbered steps that name real files from the repo, or what you did.
+## Check in the preview
+Bullets: what to look at, on which template.
+## Questions
+Only if you need a decision: numbered options the user can answer with a number. Leave the heading out otherwise.
+## Draft reply
+Optional: two or three sentences the user could post on the task. Leave the heading out otherwise.
+Do not write a "Changed files" section: Vision adds it from git.
 
 The task, from the project tool:
-${taskText}
+${o.taskText}
 
 docs/theme-standards.md:
-${standards || "(missing)"}`;
+${o.standards || "(missing)"}
+
+Repo map (every file that exists in these folders):
+${o.map}
+
+Files that may matter for this task (names or settings match words in the task):
+${o.relevant || "(no matches)"}`;
 }
 
 export function isRunning(chatId: string) {
@@ -78,10 +104,14 @@ export async function startBuild(chatId: string, prompt: string) {
       const figmaToken = await getToken("figma", { userId: me.id }).catch(() => null);
       const cwd = await ensureCheckout(chatId, repo, branch, githubToken);
       const standards = await fs.readFile(path.join(cwd, "docs/theme-standards.md"), "utf8").catch(() => "");
+      await step(chatId, "Read docs/theme-standards.md");
+      const map = await repoMap(cwd);
+      const relevant = await relevantFiles(cwd, ctx.task.title, ctx.task.description ?? "");
+      await step(chatId, "Mapped the theme's templates, sections, blocks and snippets");
       const earlier = await db.chatMessage.findMany({ where: { chatId, role: { in: ["user", "assistant"] } }, orderBy: { createdAt: "asc" } });
       const history: AiMessage[] = earlier.slice(0, -1).map((m) => ({ role: m.role as "user" | "assistant", content: m.text }));
       const messages: AiMessage[] = [
-        { role: "system", content: systemAppend(ctx.text, chat.taskKey, standards, !!figmaToken) },
+        { role: "system", content: systemPrompt({ taskText: ctx.text, key: chat.taskKey, standards, hasFigma: !!figmaToken, map, relevant }) },
         ...history,
         { role: "user", content: prompt },
       ];
@@ -99,21 +129,51 @@ export async function startBuild(chatId: string, prompt: string) {
   })();
 }
 
-/** Asks the model, runs the tools it calls, and repeats until it answers without a tool call. */
+/**
+ * Asks the model, runs the tools it calls, and repeats until it gives a final answer.
+ * The final answer is checked first: an answer given before any file was read, or one that
+ * names made-up commands or files, goes back to the model with the problems listed.
+ */
 async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], signal: AbortSignal, env: Record<string, string>) {
+  let toolsUsed = 0;
+  let fixes = 0;
   for (let i = 0; i < MAX_STEPS; i++) {
-    const res = await aiChat({ model: MODEL, messages, tools: TOOLS, temperature: 0.2, signal });
-    if (res.content.trim()) await db.chatMessage.create({ data: { chatId, role: "assistant", text: res.content } });
-    if (!res.toolCalls.length) return;
-    messages.push({ role: "assistant", content: res.content, toolCalls: res.toolCalls });
-    for (const call of res.toolCalls) {
-      if (signal.aborted) throw new Error("aborted");
-      await step(chatId, describeTool(call.name, call.arguments));
-      const out = await runTool(cwd, call.name, call.arguments, env);
-      messages.push({ role: "tool", toolName: call.name, content: out });
+    const res = await aiChat({ model: MODEL, messages, tools: TOOLS, temperature: 0.2, numCtx: NUM_CTX, signal });
+    const content = stripThinking(res.content);
+    if (res.toolCalls.length) {
+      if (content) await step(chatId, content.split("\n")[0].slice(0, 200));
+      messages.push({ role: "assistant", content, toolCalls: res.toolCalls });
+      for (const call of res.toolCalls) {
+        if (signal.aborted) throw new Error("aborted");
+        await step(chatId, describeTool(call.name, call.arguments));
+        const out = await runTool(cwd, call.name, call.arguments, env);
+        messages.push({ role: "tool", toolName: call.name, content: out });
+        toolsUsed++;
+      }
+      continue;
     }
+
+    const problems = toolsUsed === 0
+      ? ["You answered without reading any file. Use read_file, list_files or search on the files the task touches first, then answer."]
+      : await checkReply(cwd, content);
+    if (problems.length && fixes < MAX_FIXES) {
+      fixes++;
+      await step(chatId, `Checked the answer: ${problems.length} problem${problems.length > 1 ? "s" : ""}, asking for a fix`);
+      messages.push({ role: "assistant", content });
+      messages.push({ role: "user", content: `Fix these problems and answer again in the required format:\n${problems.map((p) => `- ${p}`).join("\n")}` });
+      continue;
+    }
+    await db.chatMessage.create({ data: { chatId, role: "assistant", text: (content || "(no answer)") + (await changedFiles(cwd)) } });
+    return;
   }
   await db.chatMessage.create({ data: { chatId, role: "assistant", text: `Stopped early (reached ${MAX_STEPS} steps). Send another message to continue.` } });
+}
+
+/** The "Changed files" section, from git rather than from the model. */
+async function changedFiles(cwd: string) {
+  const status = await git(cwd, "status", "--porcelain").catch(() => "");
+  const files = status.split("\n").filter(Boolean).map((l) => `- \`${l.slice(3)}\`${l.startsWith("??") ? " (new)" : ""}`);
+  return `\n\n## Changed files\n${files.length ? files.join("\n") : "None yet."}`;
 }
 
 /** Copies plans/<KEY>-plan.md into the task as a draft plan when the build chat wrote one. */

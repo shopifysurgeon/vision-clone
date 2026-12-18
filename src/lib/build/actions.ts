@@ -87,7 +87,8 @@ export async function pushAndOpenPR(chatId: string): Promise<BuildView> {
 /** Posts text from the build chat to the task as a comment. Only runs when the user clicks. */
 export async function postBuildReply(chatId: string, messageId: string): Promise<BuildView> {
   const [chat, msg] = await Promise.all([db.chat.findUniqueOrThrow({ where: { id: chatId } }), db.chatMessage.findUniqueOrThrow({ where: { id: messageId } })]);
-  const draft = msg.text.split(/#+\s*Draft reply\s*\n/i)[1]?.trim() || msg.text;
+  // Only the "Draft reply" section, stopping at the next heading (such as Vision's "Changed files").
+  const draft = msg.text.split(/^#+\s*Draft reply\s*$/im)[1]?.split(/^#+\s/m)[0]?.trim() || msg.text;
   await addComment(chat.taskKey, draft);
   await db.chatMessage.create({ data: { chatId, role: "step", text: "Posted the reply on the task" } });
   return getBuildChat(chatId);

@@ -4,7 +4,7 @@ import { AiUnavailableError } from "./types";
 
 // Local Ollama server. Nothing leaves the machine and there is no per-token cost.
 const BASE_URL = (process.env.OLLAMA_BASE_URL ?? "http://localhost:11434").replace(/\/+$/, "");
-export const DEFAULT_MODEL = process.env.OLLAMA_MODEL ?? "qwen2.5-coder:7b";
+export const DEFAULT_MODEL = process.env.OLLAMA_MODEL ?? "qwen3:14b";
 const NUM_CTX = Number(process.env.OLLAMA_NUM_CTX ?? 16384);
 
 type OllamaMessage = {
@@ -27,7 +27,7 @@ export async function chat(req: AiChatRequest): Promise<AiChatResult> {
     })),
     ...(req.format ? { format: req.format } : {}),
     ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: "function", function: t })) } : {}),
-    options: { num_ctx: NUM_CTX, ...(req.temperature !== undefined ? { temperature: req.temperature } : {}) },
+    options: { num_ctx: req.numCtx ?? NUM_CTX, ...(req.temperature !== undefined ? { temperature: req.temperature } : {}) },
   };
 
   let res: Response;
@@ -48,7 +48,7 @@ export async function chat(req: AiChatRequest): Promise<AiChatResult> {
       throw new AiUnavailableError(`Ollama doesn't have the model "${model}". Run \`ollama pull ${model}\`, or set OLLAMA_MODEL in .env to a model you have.`);
     }
     if (res.status === 400 && /does not support tools/i.test(text)) {
-      throw new AiUnavailableError(`The model "${model}" can't use tools. Pick a model with tool support for the build chat (for example qwen2.5-coder:7b or qwen3) via VISION_BUILD_MODEL.`);
+      throw new AiUnavailableError(`The model "${model}" can't use tools. Pick a model with tool support for the build chat (for example qwen3:14b) via VISION_BUILD_MODEL.`);
     }
     throw new Error(`Ollama returned ${res.status}: ${text.slice(0, 300)}`);
   }

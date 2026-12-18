@@ -23,6 +23,8 @@ export type AiChatRequest = {
   format?: Record<string, unknown>;
   tools?: AiTool[];
   temperature?: number;
+  /** Context window in tokens for this request. */
+  numCtx?: number;
   signal?: AbortSignal;
 };
 

@@ -37,17 +37,18 @@ Both chats run on [Ollama](https://ollama.com) on your own machine, so there is 
 
 ```bash
 # install Ollama from https://ollama.com/download, then:
-ollama pull qwen2.5-coder:7b
+ollama pull qwen3:14b
 ollama serve        # skip if the Ollama desktop app is already running
 ```
 
 Settings in `.env` (all optional):
 
 - `OLLAMA_BASE_URL`: default `http://localhost:11434`.
-- `OLLAMA_MODEL`: default `qwen2.5-coder:7b`. The build chat needs a model with tool support.
+- `OLLAMA_MODEL`: default `qwen3:14b` (about 9 GB, fits a 24 GB Mac). The build chat needs a model with tool support; 3B models such as `llama3.2` skip the tools and make up files and commands.
 - `VISION_CHAT_MODEL` / `VISION_BUILD_MODEL`: use a different model for one chat.
 - `OLLAMA_NUM_CTX`: context window, default `16384`. Raise it if long tasks get cut off and you have the memory.
 - `VISION_BUILD_MAX_STEPS`: tool calls per build turn, default `40`.
+- `VISION_BUILD_NUM_CTX`: the build chat's context window in tokens, default `32768`.
 
 The model code sits behind one module, `src/lib/ai/`. To switch to another provider later, add a module that exports the same `chat()` and point `src/lib/ai/index.ts` at it.
 

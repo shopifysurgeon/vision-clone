@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { exec } from "node:child_process";
 import type { AiTool } from "../ai";
+import { SHOPIFY_RUNNABLE, SHOPIFY_THEME_COMMANDS } from "./grounding";
 
 // Commands the build chat may never run, whatever it is asked.
 const BLOCKED = [
@@ -23,7 +24,7 @@ export const TOOLS: AiTool[] = [
   { name: "write_file", description: "Create or overwrite a file with the full content given.", parameters: obj({ path: str("File path relative to the repo root"), content: str("The complete file content") }, ["path", "content"]) },
   { name: "edit_file", description: "Replace one exact piece of text in a file. old_text must appear exactly once.", parameters: obj({ path: str("File path relative to the repo root"), old_text: str("Exact text to replace"), new_text: str("Replacement text") }, ["path", "old_text", "new_text"]) },
   { name: "search", description: "Search the repo for a regular expression (grep). Returns matching lines with file names.", parameters: obj({ pattern: str("Regular expression"), path: str("Optional folder to search in") }, ["pattern"]) },
-  { name: "run_command", description: "Run a shell command in the repo root, e.g. `shopify theme check`. No pushing or publishing.", parameters: obj({ command: str("The shell command") }, ["command"]) },
+  { name: "run_command", description: "Run a shell command in the repo root, e.g. `shopify theme check` or `git diff`. Only `shopify theme check` and `shopify theme package` are allowed from Shopify CLI. No pushing or publishing.", parameters: obj({ command: str("The shell command") }, ["command"]) },
 ];
 
 /** Resolves a model-supplied path and refuses anything outside the checkout. */
@@ -97,6 +98,9 @@ export async function runTool(cwd: string, name: string, args: Record<string, un
       case "run_command": {
         const command = String(args.command ?? "");
         if (BLOCKED.some((re) => re.test(command))) return "Refused: Vision Build may not push, publish or delete outside the repo. The user does that.";
+        const theme = command.match(/\bshopify\s+theme\s+([a-z-]+)/);
+        if (theme && !SHOPIFY_THEME_COMMANDS.includes(theme[1])) return `Refused: \`shopify theme ${theme[1]}\` does not exist. Real subcommands: ${SHOPIFY_THEME_COMMANDS.join(", ")}. To look at files, use read_file, list_files or search.`;
+        if (theme && !SHOPIFY_RUNNABLE.includes(theme[1])) return `Refused: \`shopify theme ${theme[1]}\` needs a store login, runs until stopped, or changes the store. You may run only ${SHOPIFY_RUNNABLE.map((c) => `shopify theme ${c}`).join(" and ")}. Mention other commands in your answer for the user to run.`;
         return clip(await sh(command, cwd, env));
       }
       default:
