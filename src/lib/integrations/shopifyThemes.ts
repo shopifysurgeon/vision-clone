@@ -36,7 +36,7 @@ async function cli(a: { shop: string; password: string }, args: string[], cwd?: 
       cwd, timeout, maxBuffer: 16 * 1024 * 1024,
       env: { ...process.env, SHOPIFY_CLI_THEME_TOKEN: a.password, SHOPIFY_FLAG_FORCE: "1", CI: "1", SHOPIFY_CLI_NO_ANALYTICS: "1" },
     });
-    return stdout + (stderr ? "\n" + stderr : "");
+    return { stdout, text: stdout + (stderr ? "\n" + stderr : "") };
   } catch (e) {
     const err = e as { stdout?: string; stderr?: string; message: string };
     const out = ((err.stdout ?? "") + "\n" + (err.stderr ?? "")).trim() || err.message;
@@ -54,7 +54,7 @@ const json = <T>(s: string): T => {
 
 export async function listThemes(workspaceId: string) {
   const a = await access(workspaceId);
-  const themes = json<ShopTheme[]>(await cli(a, ["theme", "list", "--json"]));
+  const themes = json<ShopTheme[]>((await cli(a, ["theme", "list", "--json"])).stdout);
   return { shop: a.shop, themes: themes.map((t) => ({ ...t, id: String(t.id), role: String(t.role).toLowerCase() })) };
 }
 
@@ -70,7 +70,7 @@ export async function duplicateLiveTheme(workspaceId: string, name: string) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "vision-live-"));
   try {
     await cli(a, ["theme", "pull", "--theme", String(live.id), "--path", tmp]);
-    const out = await cli(a, ["theme", "push", "--unpublished", "--theme", name, "--path", tmp, "--json"]);
+    const { stdout: out } = await cli(a, ["theme", "push", "--unpublished", "--theme", name, "--path", tmp, "--json"]);
     const res = json<{ theme?: { id: number | string; name: string; role: string } }>(out);
     if (!res.theme) throw new Error(`Shopify CLI didn't say which theme it created: ${out.slice(-300)}`);
     if (String(res.theme.role).toLowerCase() !== "unpublished") throw new Error(`Refusing to continue: the new theme's role is ${res.theme.role}.`);
@@ -88,6 +88,6 @@ export async function pushToDraftTheme(workspaceId: string, themeId: string, cwd
   const target = themes.find((t) => t.id === themeId);
   if (!target) throw new Error("That draft theme no longer exists in the store. Create a new one.");
   if (target.role === "live" || target.role === "main") throw new Error("Refusing to push: that theme is live.");
-  const log = await cli(a, ["theme", "push", "--theme", themeId, "--nodelete", "--path", cwd, "--ignore", "config/settings_data.json"]);
+  const { text: log } = await cli(a, ["theme", "push", "--theme", themeId, "--nodelete", "--path", cwd, "--ignore", "config/settings_data.json"]);
   return { shop: a.shop, themeId, name: target.name, log: log.trim().slice(-1500), preview: previewUrl(a.shop, themeId), editor: editorUrl(a.shop, themeId) };
 }

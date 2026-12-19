@@ -103,7 +103,7 @@ export async function createDraftTheme(chatId: string): Promise<BuildView> {
   try {
     if (chat.draftThemeId) throw new Error(`This chat already has a draft theme (id ${chat.draftThemeId}). Use "Push to draft theme" to update it.`);
     const task = await db.task.findUniqueOrThrow({ where: { key: chat.taskKey } });
-    const t = await duplicateLiveTheme(task.workspaceId, `Vision ${task.key} ${task.title}`.slice(0, 50));
+    const t = await duplicateLiveTheme(task.workspaceId, `Vision ${task.key} ${task.title}`.slice(0, 50).trim());
     await db.chat.update({ where: { id: chatId }, data: { draftThemeId: t.themeId } });
     await say(chatId, `Created the draft theme **${t.name}** by duplicating the live theme "${t.liveName}". The live theme was not changed.\n\n- [Preview](${t.preview})\n- [Theme editor](${t.editor})\n\nShopify may take a minute to finish copying the files. Use "Push to draft theme" to send this branch's code to it.`);
   } catch (e) {
