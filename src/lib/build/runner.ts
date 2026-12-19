@@ -9,7 +9,7 @@ import { ensureCheckout, git } from "./git";
 import { SHOPIFY_GUIDE } from "./shopifyGuide";
 import { figmaFrame } from "./figma";
 import { BUILD_LIMITS, connectionsSummary } from "../integrations/summary";
-import { checkReply, isCapabilityQuestion, relevantFiles, repoMap, stripThinking } from "./grounding";
+import { EDITOR_PATHS, checkReply, isCapabilityQuestion, isLocateQuestion, looksLikeToolDebris, textToolCalls, relevantFiles, repoMap, stripThinking } from "./grounding";
 import { getToken } from "../integrations/store";
 import { currentUser } from "../session";
 
@@ -87,6 +87,9 @@ Do not write a "Changed files" section: Vision adds it from git.
 ${o.connections}
 
 ${BUILD_LIMITS}
+
+${EDITOR_PATHS}
+For "where is X" or "how do I see X" questions: search the repo for it (search, list_files, templates/*.json), and Horizon with horizon_search if the repo has nothing. Answer in plain sentences with the real file, the page and section to open in the theme editor, and whether it exists yet. Do not write a plan or edit files, and never open files unrelated to X.
 When the user asks what you can access or do (the store, a draft theme, pushing, Figma), answer that question first, in two or three plain sentences, from the two lists above: what is connected, whether you can do it yourself, and what the user would do instead. Do not answer with a plan for the task, and do not edit files for such a question.
 
 Design details from Figma (read for you from the links in the task and the chat):
@@ -101,7 +104,7 @@ ${o.standards || "(missing)"}
 Repo map (every file that exists in these folders):
 ${o.map}
 
-Files that may matter for this task (names or settings match words in the task):
+Files that may matter for this task (a hint only: names or settings match words in the task; do not open or edit a file unless the task needs it):
 ${o.relevant || "(no matches)"}`;
 }
 
@@ -175,14 +178,34 @@ export async function agentLoop(chatId: string, cwd: string, key: string, messag
     await db.chatMessage.create({ data: { chatId, role: "assistant", text: stripThinking(res.content) || "I couldn't answer that." } });
     return;
   }
+  if (isLocateQuestion(lastAsk)) {
+    // A question about the current state: look it up, then answer in prose. No plan, no edits.
+    messages.push({ role: "user", content: "This is a question about where something is or why it is not visible, not a request to build. Check the facts in the repo map (which sections each template uses) and read the files you need, then answer in plain sentences: the exact file, the page and section to open in the theme editor, and whether it is present or missing. Do not write a plan, do not ask me what the repo already shows, and do not edit files." });
+  }
+  const readOnly = isLocateQuestion(lastAsk);
+  const tools = readOnly ? TOOLS.filter((t) => ["list_files", "read_file", "search", "horizon_search", "horizon_read"].includes(t.name)) : TOOLS;
   const acted: string[] = []; // outside actions taken this turn, with their results
   const read = new Set<string>(); // files looked at or written this turn
   let toolsUsed = 0; // reads of the theme; running a check alone doesn't count as looking
   let fixes = 0;
   const before = await changedFiles(cwd);
   for (let i = 0; i < MAX_STEPS; i++) {
-    const res = await aiChat({ model: MODEL, messages, tools: TOOLS, temperature: 0.2, numCtx: NUM_CTX, think: THINK, signal });
+    const res = await aiChat({ model: MODEL, messages, tools, temperature: 0.2, numCtx: NUM_CTX, think: THINK, signal });
     const content = stripThinking(res.content);
+    if (!res.toolCalls.length) {
+      // A tool call written out as text still counts as a tool call.
+      const asText = textToolCalls(content, tools.map((t) => t.name));
+      if (asText.length) res.toolCalls = asText;
+      else if (looksLikeToolDebris(content)) {
+        if (fixes++ < MAX_FIXES) {
+          messages.push({ role: "assistant", content });
+          messages.push({ role: "user", content: "That was a raw tool call written as text, not an answer. Use the tool properly, or give your answer in plain Markdown." });
+          continue;
+        }
+        await db.chatMessage.create({ data: { chatId, role: "assistant", text: "I got stuck on a malformed tool call. Send your message again, or ask it another way." } });
+        return;
+      }
+    }
     if (res.toolCalls.length) {
       if (content) await step(chatId, content.split("\n")[0].slice(0, 200));
       messages.push({ role: "assistant", content, toolCalls: res.toolCalls });
@@ -208,16 +231,16 @@ export async function agentLoop(chatId: string, cwd: string, key: string, messag
     const changed = await changedFiles(cwd);
     const problems = toolsUsed === 0
       ? ["You answered without looking at the theme. Use read_file, list_files or search on the files the task touches first, then answer."]
-      : await checkReply(cwd, content, { built: changed !== before, read });
+      : await checkReply(cwd, content, { built: changed !== before, read, skipRead: readOnly });
     const ask = messages.find((m, idx) => m.role === "user" && !messages.slice(idx + 1).some((n) => n.role === "user" && !n.content.startsWith("Fix these problems")))?.content ?? "";
     if (/\b(write|save|create|make|draft)\b[^.\n]{0,40}\bplan\b/i.test(ask) && !changed.includes("plans/")) {
       problems.push(`The user asked you to write the plan. Save it with write_file to plans/${key}-plan.md (the full plan, as Markdown), then answer.`);
     }
     if (problems.length && fixes < MAX_FIXES) {
       fixes++;
-      await step(chatId, `Checked the answer: ${problems.length} problem${problems.length > 1 ? "s" : ""}, asking for a fix`);
+      await step(chatId, `Checked the answer: ${problems[0].slice(0, 110)}${problems.length > 1 ? ` (+${problems.length - 1} more)` : ""}`);
       messages.push({ role: "assistant", content });
-      messages.push({ role: "user", content: `Fix these problems and answer again in the required format:\n${problems.map((p) => `- ${p}`).join("\n")}` });
+      messages.push({ role: "user", content: `Fix these problems and answer again${readOnly ? " in plain sentences, with no plan and no headings" : " in the required format"}:\n${problems.map((p) => `- ${p}`).join("\n")}` });
       continue;
     }
     await db.chatMessage.create({ data: { chatId, role: "assistant", text: (content || "(no answer)") + changed } });
