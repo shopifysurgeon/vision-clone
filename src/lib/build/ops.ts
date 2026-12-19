@@ -2,7 +2,7 @@ import "server-only";
 import { revalidatePath } from "next/cache";
 import { db } from "../db";
 import { getToken } from "../integrations/store";
-import { duplicateLiveTheme, pushToDraftTheme } from "../integrations/shopifyThemes";
+import { createDraftFromRepo, duplicateLiveTheme, pushToDraftTheme } from "../integrations/shopifyThemes";
 import { commitAndPush, openPullRequest, repoDir } from "./git";
 
 /**
@@ -31,11 +31,17 @@ export async function openPrOp(chatId: string): Promise<string> {
   return `Pushed branch ${chat.branch} and opened (or found) [PR #${pr.number}](${pr.html_url}), linked to ${task.key}.`;
 }
 
-export async function createDraftThemeOp(chatId: string): Promise<string> {
+export async function createDraftThemeOp(chatId: string, source: string): Promise<string> {
   const chat = await db.chat.findUniqueOrThrow({ where: { id: chatId } });
   if (chat.draftThemeId) return `This chat already has a draft theme (id ${chat.draftThemeId}). Use push_draft_theme to update it.`;
   const task = await db.task.findUniqueOrThrow({ where: { key: chat.taskKey } });
-  const t = await duplicateLiveTheme(task.workspaceId, `Vision ${task.key} ${task.title}`.slice(0, 50).trim());
+  const name = `Vision ${task.key} ${task.title}`.slice(0, 50).trim();
+  if (source === "repo") {
+    const r = await createDraftFromRepo(task.workspaceId, name, repoDir(chatId));
+    await db.chat.update({ where: { id: chatId }, data: { draftThemeId: r.themeId } });
+    return `Created the standalone unpublished draft theme "${r.name}" from the repo's theme. The live theme was not changed.\nPreview: ${r.preview}\nTheme editor: ${r.editor}`;
+  }
+  const t = await duplicateLiveTheme(task.workspaceId, name, repoDir(chatId));
   await db.chat.update({ where: { id: chatId }, data: { draftThemeId: t.themeId } });
   return `Created the unpublished draft theme "${t.name}" by duplicating the live theme "${t.liveName}". The live theme was not changed.\nPreview: ${t.preview}\nTheme editor: ${t.editor}`;
 }

@@ -66,3 +66,17 @@ export async function openPullRequest(repo: string, branch: string, title: strin
   if (!res.ok) throw new Error(`GitHub refused the pull request: ${res.status} ${await res.text()}`);
   return (await res.json()) as { number: number; html_url: string; title: string };
 }
+
+export const referenceDir = () => path.join(workdir(), "_reference", "horizon");
+
+/** A read-only copy of Shopify's stock Horizon theme, cloned once. Build reads it to learn the theme's conventions. */
+export async function ensureReference() {
+  const dir = referenceDir();
+  try {
+    await fs.access(path.join(dir, "sections"));
+    return dir;
+  } catch {}
+  await fs.mkdir(path.dirname(dir), { recursive: true });
+  await run("git", ["clone", "--depth", "1", "https://github.com/Shopify/horizon.git", dir], { maxBuffer: 50 * 1024 * 1024 });
+  return dir;
+}

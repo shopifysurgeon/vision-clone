@@ -61,12 +61,51 @@ export async function listThemes(workspaceId: string) {
 export const previewUrl = (shop: string, themeId: string) => `https://${shop}/?preview_theme_id=${themeId}`;
 export const editorUrl = (shop: string, themeId: string) => `https://${shop}/admin/themes/${themeId}/editor`;
 
+const names = async (dir: string) => new Set((await fs.readdir(dir).catch(() => [] as string[])).filter((n) => !n.startsWith(".")));
+
+/**
+ * Does the repo's theme belong to the same theme family as a theme on the store? Pushing one
+ * theme's files over another's (Horizon over Dawn, say) gives a hybrid that doesn't render.
+ * Compares the section file names and whether blocks/ exists (theme blocks are Horizon-style).
+ */
+async function checkSameFamily(a: { shop: string; password: string }, storeThemeId: string, label: string, cwd: string) {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "vision-fam-"));
+  try {
+    await cli(a, ["theme", "pull", "--theme", storeThemeId, "--path", tmp, "--only", "sections/*", "--only", "blocks/*"]);
+    const [theirs, mine, theirBlocks, myBlocks] = await Promise.all([names(path.join(tmp, "sections")), names(path.join(cwd, "sections")), names(path.join(tmp, "blocks")), names(path.join(cwd, "blocks"))]);
+    const shared = [...mine].filter((n) => theirs.has(n)).length;
+    const jaccard = shared / Math.max(1, new Set([...mine, ...theirs]).size);
+    const blocksDiffer = (theirBlocks.size > 0) !== (myBlocks.size > 0);
+    if (jaccard < 0.5 || blocksDiffer) {
+      throw new Error(
+        `Refusing: "${label}" on the store is a different theme from the repo's. Only ${shared} of ${mine.size} section files match (${Math.round(jaccard * 100)}% overlap)` +
+        `${blocksDiffer ? `, and ${theirBlocks.size ? "the store theme uses theme blocks but the repo doesn't" : "the repo uses theme blocks (Horizon) but the store theme doesn't"}` : ""}. ` +
+        `Pushing the repo over it would break the theme. Either use create_draft_theme with source "repo" to make a standalone draft of the repo's theme, or point the workspace's repo at the store theme's code.`);
+    }
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Runs shopify theme check and refuses on errors, so a broken theme never reaches the store. */
+async function checkTheme(cwd: string) {
+  try {
+    await run("shopify", ["theme", "check", "--path", cwd, "--fail-level", "error", "--no-color"], { timeout: 300_000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, CI: "1" } });
+  } catch (e) {
+    const err = e as { stdout?: string; stderr?: string; message: string };
+    const out = ((err.stdout ?? "") + (err.stderr ?? "") || err.message).replace(/\u001b\[[0-9;]*m/g, "");
+    const errors = out.split("\n").filter((l) => /error/i.test(l)).slice(0, 12).join("\n");
+    throw new Error(`Refusing to push: shopify theme check reports errors. Fix them first.\n${errors || out.slice(-600)}`);
+  }
+}
+
 /** Copies the live theme into a new unpublished theme: pull it, push it as a new theme. */
-export async function duplicateLiveTheme(workspaceId: string, name: string) {
+export async function duplicateLiveTheme(workspaceId: string, name: string, cwd: string) {
   const a = await access(workspaceId);
   const { themes } = await listThemes(workspaceId);
   const live = themes.find((t) => t.role === "live" || t.role === "main");
   if (!live) throw new Error("The store has no live theme to copy.");
+  await checkSameFamily(a, String(live.id), live.name, cwd);
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "vision-live-"));
   try {
     await cli(a, ["theme", "pull", "--theme", String(live.id), "--path", tmp]);
@@ -88,6 +127,20 @@ export async function pushToDraftTheme(workspaceId: string, themeId: string, cwd
   const target = themes.find((t) => t.id === themeId);
   if (!target) throw new Error("That draft theme no longer exists in the store. Create a new one.");
   if (target.role === "live" || target.role === "main") throw new Error("Refusing to push: that theme is live.");
+  await checkSameFamily(a, themeId, target.name, cwd);
+  await checkTheme(cwd);
   const { text: log } = await cli(a, ["theme", "push", "--theme", themeId, "--nodelete", "--path", cwd, "--ignore", "config/settings_data.json"]);
   return { shop: a.shop, themeId, name: target.name, log: log.trim().slice(-1500), preview: previewUrl(a.shop, themeId), editor: editorUrl(a.shop, themeId) };
+}
+
+/** A standalone unpublished draft made from the repo's theme, for when the live theme is a different theme. */
+export async function createDraftFromRepo(workspaceId: string, name: string, cwd: string) {
+  const a = await access(workspaceId);
+  await checkTheme(cwd);
+  const { stdout } = await cli(a, ["theme", "push", "--unpublished", "--theme", name, "--path", cwd, "--json"]);
+  const res = json<{ theme?: { id: number | string; name: string; role: string } }>(stdout);
+  if (!res.theme) throw new Error(`Shopify CLI didn't say which theme it created: ${stdout.slice(-300)}`);
+  if (String(res.theme.role).toLowerCase() !== "unpublished") throw new Error(`Refusing to continue: the new theme's role is ${res.theme.role}.`);
+  const id = String(res.theme.id);
+  return { shop: a.shop, themeId: id, name: res.theme.name, preview: previewUrl(a.shop, id), editor: editorUrl(a.shop, id) };
 }

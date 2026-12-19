@@ -4,6 +4,7 @@ import path from "node:path";
 import { exec } from "node:child_process";
 import type { AiTool } from "../ai";
 import { figmaFrame } from "./figma";
+import { ensureReference } from "./git";
 import { createDraftThemeOp, openPrOp, pushDraftThemeOp } from "./ops";
 import { SHOPIFY_RUNNABLE, SHOPIFY_THEME_COMMANDS } from "./grounding";
 
@@ -26,8 +27,10 @@ export const TOOLS: AiTool[] = [
   { name: "write_file", description: "Create or overwrite a file with the full content given.", parameters: obj({ path: str("File path relative to the repo root"), content: str("The complete file content") }, ["path", "content"]) },
   { name: "edit_file", description: "Replace one exact piece of text in a file. old_text must appear exactly once.", parameters: obj({ path: str("File path relative to the repo root"), old_text: str("Exact text to replace"), new_text: str("Replacement text") }, ["path", "old_text", "new_text"]) },
   { name: "search", description: "Search the repo for a regular expression (grep). Returns matching lines with file names.", parameters: obj({ pattern: str("Regular expression"), path: str("Optional folder to search in") }, ["pattern"]) },
+  { name: "horizon_search", description: "Search Shopify's stock Horizon theme (read-only reference) for a regular expression. Use it to see how Horizon writes a section, block, schema setting, snippet or CSS before you write your own.", parameters: obj({ pattern: str("Regular expression"), path: str("Optional folder in Horizon, e.g. sections or blocks") }, ["pattern"]) },
+  { name: "horizon_read", description: "Read one file of Shopify's stock Horizon theme (read-only reference), e.g. sections/hero.liquid or blocks/_product-card.liquid.", parameters: obj({ path: str("File path relative to the Horizon root") }, ["path"]) },
   { name: "figma_frame", description: "Read a Figma frame from a Figma link (with node-id) and get its layout, spacing, colours, fonts and text as CSS-like facts. Use it for any Figma link in the task or the chat.", parameters: obj({ url: str("The Figma link, including ?node-id=") }, ["url"]) },
-  { name: "create_draft_theme", description: "Create a new unpublished draft theme on the connected Shopify store by duplicating the live theme (the live theme is only read). Call it only when the user asked for a draft theme, a preview theme or to test on the store.", parameters: obj({}, []) },
+  { name: "create_draft_theme", description: "Create a new unpublished draft theme on the connected Shopify store by duplicating the live theme (the live theme is only read). Call it only when the user asked for a draft theme, a preview theme or to test on the store. It refuses if the live theme is a different theme from the repo's (then tell the user and offer source \"repo\"). With source \"repo\" it makes a standalone draft of the repo's theme instead of copying the live one.", parameters: obj({ source: str("'live' (default) or 'repo'") }, []) },
   { name: "push_draft_theme", description: "Upload the repo's current theme files to this chat's draft theme on the store, never the live theme. Call it only when the user asked to push, update or preview their changes on the store. Needs create_draft_theme first.", parameters: obj({}, []) },
   { name: "open_pull_request", description: "Commit the changes, push branch task/<KEY> to GitHub and open a pull request linked to the task. Call it only when the user asked to open, raise or create a PR.", parameters: obj({}, []) },
   { name: "run_command", description: "Run a shell command in the repo root, e.g. `shopify theme check` or `git diff`. Only `shopify theme check` and `shopify theme package` are allowed from Shopify CLI. No pushing or publishing.", parameters: obj({ command: str("The shell command") }, ["command"]) },
@@ -80,7 +83,17 @@ export async function runTool(cwd: string, name: string, args: Record<string, un
   try {
     if (INTENT[name] && ctx && !INTENT[name].test(ctx.ask)) return `Refused: the user's message doesn't ask for this. Do ${name} only when they ask for it, and tell them what you can do instead.`;
     switch (name) {
-      case "create_draft_theme": return clip(await createDraftThemeOp(ctx!.chatId));
+      case "horizon_read": {
+        const root = await ensureReference();
+        return clip(await fs.readFile(inside(root, args.path), "utf8"));
+      }
+      case "horizon_search": {
+        const root = await ensureReference();
+        const dir = inside(root, args.path ?? ".");
+        const pattern = String(args.pattern ?? "").replace(/'/g, `'\\''`);
+        return clip(await sh(`grep -rnE --exclude-dir=.git -- '${pattern}' '${path.relative(root, dir) || "."}' | head -120`, root));
+      }
+      case "create_draft_theme": return clip(await createDraftThemeOp(ctx!.chatId, String(args.source ?? "live")));
       case "push_draft_theme": return clip(await pushDraftThemeOp(ctx!.chatId));
       case "open_pull_request": return clip(await openPrOp(ctx!.chatId));
       case "list_files": {

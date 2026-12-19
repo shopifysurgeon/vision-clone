@@ -6,6 +6,8 @@ import { chat as aiChat, AiUnavailableError, DEFAULT_MODEL, type AiMessage } fro
 import { TOOLS, runTool } from "./tools";
 import { taskContext } from "../taskContext";
 import { ensureCheckout, git } from "./git";
+import { SHOPIFY_GUIDE } from "./shopifyGuide";
+import { figmaFrame } from "./figma";
 import { BUILD_LIMITS, connectionsSummary } from "../integrations/summary";
 import { checkReply, isCapabilityQuestion, relevantFiles, repoMap, stripThinking } from "./grounding";
 import { getToken } from "../integrations/store";
@@ -33,13 +35,15 @@ function describeTool(name: string, input: Record<string, unknown>) {
     case "create_draft_theme": return "Creating a draft theme on the store";
     case "push_draft_theme": return "Pushing the code to the draft theme";
     case "open_pull_request": return "Pushing the branch and opening a pull request";
+    case "horizon_read": return `Read Horizon ${p}`;
+    case "horizon_search": return `Searched Horizon for ${String(input.pattern ?? "")}`;
     case "figma_frame": return `Read Figma frame ${String(input.url ?? "").slice(0, 80)}`;
     case "list_files": return `Listed ${p || "."}`;
     default: return name;
   }
 }
 
-export function systemPrompt(o: { taskText: string; key: string; standards: string; hasFigma: boolean; map: string; relevant: string; connections: string }) {
+export function systemPrompt(o: { taskText: string; key: string; standards: string; hasFigma: boolean; map: string; relevant: string; connections: string; design: string }) {
   return `You are Vision Build, a careful Shopify theme developer working on one task for an agency.
 You work in a git checkout of the client's theme, on branch task/${o.key}. The current directory is the repo root.
 
@@ -53,15 +57,18 @@ How to work:
 1. The task and the theme standards are below. Do not ask for them.
 2. Before you talk about the theme, look at it with the tools: read the template, section and block files the task touches (start with "Files that may matter" below). Never describe a file you have not read.
 3. Plan only files the task needs, and only files you have read. A centered hero banner touches a hero section and its template, not layout/theme.liquid or unrelated snippets. Do not ask a question the task text already answers; ask only about what it leaves open (which products, where the photos are, design details).
-4. If something the task needs is missing (which products, the new photos, a design), say exactly what is missing instead of guessing.
+4. Decide like a senior developer. The task, the Figma frame and the theme answer most design questions (position, size, spacing, colours, text, behaviour): use them. For anything still open, pick the Horizon-conventional default, do it, and list it under "## Assumptions" so the user can correct it. Never ask about layout, placement, styling or "should this be the same on every page" when the design or task shows it.
+5. Ask only when you are truly blocked: a required asset, a product list or a decision that changes the work and cannot be inferred. Then give at most two questions under "## Blocking questions", each with a recommended answer, and still plan everything you can.
 
-Facts about Shopify themes (Online Store 2.0, Horizon):
+${SHOPIFY_GUIDE}
+
+Facts about this setup:
 - A theme has only these folders: templates, sections, blocks, snippets, layout, config, assets, locales. There is no pages/ folder and no product.liquid file.
 - A page type is a JSON template in templates/, e.g. templates/product.json, that lists sections and their blocks. An alternate template for some products is templates/product.<name>.json, assigned to those products in the Shopify admin.
 - Horizon's product page is the product-information section with the _product-media-gallery block. Product photos are the product's media in the Shopify admin (Products > product > Media); theme code renders them but does not store them. Images picked in the theme editor are image_picker settings saved in template JSON.
 - The only tools you have are: ${TOOLS.map((t) => t.name).join(", ")}. Shopify CLI commands that exist: shopify theme check, dev, pull, push, list, info, share, package, open, profile, console. You may run only \`shopify theme check\` and \`shopify theme package\` yourself. Never invent a command or a tool.
 - You can act on the outside world with three tools, but only when the user's message asks for it: create_draft_theme (copy the live theme into a new unpublished theme on the store), push_draft_theme (upload your changes to that draft) and open_pull_request (push the branch and open the PR). After using one, answer in one or two sentences with the preview or PR link from its result. Do not write a plan or ask questions then. Never touch the live theme, never push to main, and do not post to the task.
-- Figma: ${o.hasFigma ? "the user's Figma is connected. For every Figma link in the task or the chat, call figma_frame with the link first, and build from its measurements, colours and fonts, mapped onto the theme's own settings and CSS variables where they exist." : "Figma is not connected for this user, so figma_frame will say so. Ask them to connect Figma in Settings or describe the design."}
+- Figma: ${o.hasFigma ? "the user's Figma is connected and its frames are read for you above. Build from those measurements, colours and fonts, mapped onto the theme's own settings and CSS variables where they exist. For a link not shown above, call figma_frame." : "Figma is not connected for this user, so design details are missing. Say so once and build from the task text."}
 - You cannot see images. If the user attaches screenshots, ask them to describe what matters.
 
 Build format, for plans and changes (Markdown, these headings, in this order, nothing before the first heading):
@@ -69,8 +76,10 @@ Build format, for plans and changes (Markdown, these headings, in this order, no
 Numbered steps that name real files from the repo, or what you did.
 ## Check in the preview
 Bullets: what to look at, on which template.
-## Questions
-Only if you need a decision: numbered options the user can answer with a number. Leave the heading out otherwise.
+## Assumptions
+The defaults you chose where the task left something open, one line each. Leave the heading out if there are none.
+## Blocking questions
+Only if truly blocked: at most two, each with your recommended answer. Leave the heading out otherwise.
 ## Draft reply
 Optional in any reply: under this heading, two or three sentences the user could post on the task as an update. Only say what is true: if no files changed, write it as a plan ("Plan: ..."), never "I've updated". Leave the heading out otherwise.
 Do not write a "Changed files" section: Vision adds it from git.
@@ -79,6 +88,9 @@ ${o.connections}
 
 ${BUILD_LIMITS}
 When the user asks what you can access or do (the store, a draft theme, pushing, Figma), answer that question first, in two or three plain sentences, from the two lists above: what is connected, whether you can do it yourself, and what the user would do instead. Do not answer with a plan for the task, and do not edit files for such a question.
+
+Design details from Figma (read for you from the links in the task and the chat):
+${o.design || "(no Figma link found)"}
 
 The task, from the project tool:
 ${o.taskText}
@@ -122,13 +134,15 @@ export async function startBuild(chatId: string, prompt: string) {
       const cwd = await ensureCheckout(chatId, repo, branch, githubToken);
       const standards = await fs.readFile(path.join(cwd, "docs/theme-standards.md"), "utf8").catch(() => "");
       await step(chatId, "Read docs/theme-standards.md");
+      const links = [...new Set(`${ctx.text}\n${prompt}`.match(/https:\/\/(?:www\.)?figma\.com\/(?:design|file)\/[^\s)>"']+/g) ?? [])].slice(0, 2);
+      const design = (await Promise.all(links.map(async (l) => { await step(chatId, `Read Figma frame ${l.slice(0, 70)}`); return `${l}\n${await figmaFrame(l, figmaToken ?? undefined)}`; }))).join("\n\n");
       const map = await repoMap(cwd);
       const relevant = await relevantFiles(cwd, ctx.task.title, ctx.task.description ?? "");
       await step(chatId, "Mapped the theme's templates, sections, blocks and snippets");
       const earlier = await db.chatMessage.findMany({ where: { chatId, role: { in: ["user", "assistant"] } }, orderBy: { createdAt: "asc" } });
       const history: AiMessage[] = earlier.slice(0, -1).map((m) => ({ role: m.role as "user" | "assistant", content: m.text }));
       const messages: AiMessage[] = [
-        { role: "system", content: systemPrompt({ taskText: ctx.text, key: chat.taskKey, standards, hasFigma: !!figmaToken, map, relevant, connections: await connectionsSummary(ctx.task.workspaceId, me.id) }) },
+        { role: "system", content: systemPrompt({ taskText: ctx.text, key: chat.taskKey, standards, hasFigma: !!figmaToken, map, relevant, design, connections: await connectionsSummary(ctx.task.workspaceId, me.id) }) },
         ...history,
         { role: "user", content: prompt },
       ];
