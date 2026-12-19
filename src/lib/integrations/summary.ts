@@ -8,8 +8,7 @@ import { db } from "../db";
 /** What Build itself can do with these connections today. Shown to Build only. */
 export const BUILD_LIMITS = `What Vision Build can and cannot do with the connections today:
 - It can read and edit the theme files in its git checkout, run \`shopify theme check\`, read Figma frames with figma_frame, and commit on branch task/<KEY>.
-- It cannot touch the Shopify store itself. The user clicks buttons for that: "Create draft theme" duplicates the live theme into a new unpublished theme, and "Push to draft theme" uploads the branch's files to it (never to the live theme). Afterwards the chat shows the preview link.
-- The "Push and open PR" button pushes the branch to GitHub and opens the pull request.
+- When the user's message asks for it, it can create a draft theme (an unpublished copy of the live theme), push its changes to that draft with create_draft_theme and push_draft_theme (needs the Theme Access password, see Draft themes above), and push the branch and open the pull request with open_pull_request. It never touches the live theme or main, and never posts to the task by itself.
 - It cannot see images.`;
 
 export async function connectionsSummary(workspaceId: string, userId: string | null) {
@@ -34,6 +33,6 @@ export async function connectionsSummary(workspaceId: string, userId: string | n
     `- Shopify store: ${shopify ? `${shopify.account} (${state(shopify)})` : "none connected. Connect one in the workspace's Settings."}`,
     `- GitHub: ${github ? `account ${github.account} (${state(github)})` : "none connected"}; theme repo: ${ws.repo ?? "none set"}`,
     `- Figma (the signed-in user's own account): ${figma ? `${figma.account} (${state(figma)})` : "none connected"}`,
-    `- Draft themes: ${ws.themeAccessEnc ? "a Theme Access password is saved, so the user can create and push draft themes with the buttons" : "no Theme Access password is saved yet. The user must install Shopify's Theme Access app on the store, create a password and save it in the workspace Settings; then the buttons work"}${shopify ? `. (The store's OAuth token, scopes ${scopes || "none listed"}, cannot create themes: Shopify requires an exemption for that.)` : ""}`,
+    `- Draft themes: ${ws.themeAccessEnc ? "a Theme Access password is saved, so you can create and push draft themes when asked" : "no Theme Access password is saved yet. The user must install Shopify's Theme Access app on the store, create a password and save it in the workspace Settings; then you can do it"}${shopify ? `. (The store's OAuth token, scopes ${scopes || "none listed"}, cannot create themes: Shopify requires an exemption for that.)` : ""}`,
   ].join("\n");
 }

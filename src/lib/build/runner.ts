@@ -30,6 +30,9 @@ function describeTool(name: string, input: Record<string, unknown>) {
     case "edit_file": return `Edited ${p}`;
     case "run_command": return `Ran ${String(input.command ?? "").slice(0, 200)}`;
     case "search": return `Searched for ${String(input.pattern ?? "")}`;
+    case "create_draft_theme": return "Creating a draft theme on the store";
+    case "push_draft_theme": return "Pushing the code to the draft theme";
+    case "open_pull_request": return "Pushing the branch and opening a pull request";
     case "figma_frame": return `Read Figma frame ${String(input.url ?? "").slice(0, 80)}`;
     case "list_files": return `Listed ${p || "."}`;
     default: return name;
@@ -57,7 +60,7 @@ Facts about Shopify themes (Online Store 2.0, Horizon):
 - A page type is a JSON template in templates/, e.g. templates/product.json, that lists sections and their blocks. An alternate template for some products is templates/product.<name>.json, assigned to those products in the Shopify admin.
 - Horizon's product page is the product-information section with the _product-media-gallery block. Product photos are the product's media in the Shopify admin (Products > product > Media); theme code renders them but does not store them. Images picked in the theme editor are image_picker settings saved in template JSON.
 - The only tools you have are: ${TOOLS.map((t) => t.name).join(", ")}. Shopify CLI commands that exist: shopify theme check, dev, pull, push, list, info, share, package, open, profile, console. You may run only \`shopify theme check\` and \`shopify theme package\` yourself. Never invent a command or a tool.
-- Never push, publish or touch the live theme. The user pushes the branch with a button. Do not post to the task.
+- You can act on the outside world with three tools, but only when the user's message asks for it: create_draft_theme (copy the live theme into a new unpublished theme on the store), push_draft_theme (upload your changes to that draft) and open_pull_request (push the branch and open the PR). After using one, answer in one or two sentences with the preview or PR link from its result. Do not write a plan or ask questions then. Never touch the live theme, never push to main, and do not post to the task.
 - Figma: ${o.hasFigma ? "the user's Figma is connected. For every Figma link in the task or the chat, call figma_frame with the link first, and build from its measurements, colours and fonts, mapped onto the theme's own settings and CSS variables where they exist." : "Figma is not connected for this user, so figma_frame will say so. Ask them to connect Figma in Settings or describe the design."}
 - You cannot see images. If the user attaches screenshots, ask them to describe what matters.
 
@@ -158,6 +161,7 @@ export async function agentLoop(chatId: string, cwd: string, key: string, messag
     await db.chatMessage.create({ data: { chatId, role: "assistant", text: stripThinking(res.content) || "I couldn't answer that." } });
     return;
   }
+  const acted: string[] = []; // outside actions taken this turn, with their results
   const read = new Set<string>(); // files looked at or written this turn
   let toolsUsed = 0; // reads of the theme; running a check alone doesn't count as looking
   let fixes = 0;
@@ -171,14 +175,22 @@ export async function agentLoop(chatId: string, cwd: string, key: string, messag
       for (const call of res.toolCalls) {
         if (signal.aborted) throw new Error("aborted");
         await step(chatId, describeTool(call.name, call.arguments));
-        const out = await runTool(cwd, call.name, call.arguments, env);
+        const out = await runTool(cwd, call.name, call.arguments, env, { chatId, ask: lastAsk });
         messages.push({ role: "tool", toolName: call.name, content: out });
+        if (["create_draft_theme", "push_draft_theme", "open_pull_request"].includes(call.name)) acted.push(`${call.name}: ${out}`);
         if (["read_file", "search", "list_files"].includes(call.name)) toolsUsed++;
         if (["read_file", "write_file", "edit_file"].includes(call.name)) read.add(String(call.arguments.path ?? "").replace(/^\.?\//, ""));
       }
       continue;
     }
 
+    if (acted.length) {
+      // After an outside action the answer is a short report with the links, not a plan.
+      const links = acted.map((a) => a.split(": ").slice(1).join(": ")).join("\n\n");
+      const ok = content && /https?:\/\//.test(content);
+      await db.chatMessage.create({ data: { chatId, role: "assistant", text: (ok ? content : `${content ? content + "\n\n" : ""}${links}`) } });
+      return;
+    }
     const changed = await changedFiles(cwd);
     const problems = toolsUsed === 0
       ? ["You answered without looking at the theme. Use read_file, list_files or search on the files the task touches first, then answer."]
