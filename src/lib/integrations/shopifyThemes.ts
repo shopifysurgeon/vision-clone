@@ -7,6 +7,7 @@ import os from "node:os";
 import { db } from "../db";
 import { decrypt, encrypt } from "../crypto";
 import { findConnection } from "./store";
+import { ensureReference } from "../build/git";
 
 /**
  * Draft themes through Shopify CLI and a Theme Access password (shptka_…).
@@ -87,15 +88,31 @@ async function checkSameFamily(a: { shop: string; password: string }, storeTheme
   }
 }
 
-/** Runs shopify theme check and refuses on errors, so a broken theme never reaches the store. */
-async function checkTheme(cwd: string) {
+type CheckFile = { path: string; offenses: { check: string; severity: string; message: string; start_row: number }[] };
+
+async function themeCheckErrors(dir: string) {
+  let out = "";
   try {
-    await run("shopify", ["theme", "check", "--path", cwd, "--fail-level", "error", "--no-color"], { timeout: 300_000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, CI: "1" } });
+    const r = await run("shopify", ["theme", "check", "--path", dir, "--output", "json", "--no-color"], { timeout: 300_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, CI: "1" } });
+    out = r.stdout;
   } catch (e) {
-    const err = e as { stdout?: string; stderr?: string; message: string };
-    const out = ((err.stdout ?? "") + (err.stderr ?? "") || err.message).replace(/\u001b\[[0-9;]*m/g, "");
-    const errors = out.split("\n").filter((l) => /error/i.test(l)).slice(0, 12).join("\n");
-    throw new Error(`Refusing to push: shopify theme check reports errors. Fix them first.\n${errors || out.slice(-600)}`);
+    out = (e as { stdout?: string }).stdout ?? "";
+    if (!out) throw new Error(`shopify theme check could not run: ${(e as Error).message.slice(0, 300)}`);
+  }
+  const files = JSON.parse(out.slice(out.indexOf("["))) as CheckFile[];
+  return files.flatMap((f) => f.offenses.filter((o) => o.severity === "error").map((o) => ({ file: path.relative(dir, f.path), check: o.check, message: o.message, row: o.start_row })));
+}
+
+/**
+ * Runs shopify theme check and refuses on errors, so a broken theme never reaches the store.
+ * Errors that stock Horizon has too (the CLI's filter list lags the theme) don't count.
+ */
+async function checkTheme(cwd: string) {
+  const [mine, base] = await Promise.all([themeCheckErrors(cwd), ensureReference().then(themeCheckErrors).catch(() => [])]);
+  const known = new Set(base.map((e) => `${e.file}|${e.check}|${e.message}`));
+  const fresh = mine.filter((e) => !known.has(`${e.file}|${e.check}|${e.message}`));
+  if (fresh.length) {
+    throw new Error(`Refusing to push: shopify theme check reports ${fresh.length} error${fresh.length > 1 ? "s" : ""} that stock Horizon doesn't have. Fix them first.\n${fresh.slice(0, 12).map((e) => `${e.file}:${e.row} ${e.check}: ${e.message}`).join("\n")}`);
   }
 }
 
