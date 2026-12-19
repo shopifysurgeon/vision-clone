@@ -125,7 +125,7 @@ export async function startBuild(chatId: string, prompt: string) {
         ...history,
         { role: "user", content: prompt },
       ];
-      await agentLoop(chatId, cwd, messages, abort.signal, figmaToken ? { FIGMA_TOKEN: figmaToken } : {});
+      await agentLoop(chatId, cwd, chat.taskKey, messages, abort.signal, figmaToken ? { FIGMA_TOKEN: figmaToken } : {});
     } catch (e) {
       const aborted = abort.signal.aborted;
       const text = aborted ? "Stopped." : e instanceof AiUnavailableError ? e.message : `The build failed: ${e instanceof Error ? e.message : String(e)}`;
@@ -144,7 +144,7 @@ export async function startBuild(chatId: string, prompt: string) {
  * The final answer is checked first: an answer given before any file was read, or one that
  * names made-up commands or files, goes back to the model with the problems listed.
  */
-export async function agentLoop(chatId: string, cwd: string, messages: AiMessage[], signal: AbortSignal, env: Record<string, string>) {
+export async function agentLoop(chatId: string, cwd: string, key: string, messages: AiMessage[], signal: AbortSignal, env: Record<string, string>) {
   let toolsUsed = 0; // reads of the theme; running a check alone doesn't count as looking
   let fixes = 0;
   const before = await changedFiles(cwd);
@@ -168,6 +168,10 @@ export async function agentLoop(chatId: string, cwd: string, messages: AiMessage
     const problems = toolsUsed === 0
       ? ["You answered without looking at the theme. Use read_file, list_files or search on the files the task touches first, then answer."]
       : await checkReply(cwd, content, { built: changed !== before });
+    const ask = messages.find((m, idx) => m.role === "user" && !messages.slice(idx + 1).some((n) => n.role === "user" && !n.content.startsWith("Fix these problems")))?.content ?? "";
+    if (/\b(write|save|create|make|draft)\b[^.\n]{0,40}\bplan\b/i.test(ask) && !changed.includes("plans/")) {
+      problems.push(`The user asked you to write the plan. Save it with write_file to plans/${key}-plan.md (the full plan, as Markdown), then answer.`);
+    }
     if (problems.length && fixes < MAX_FIXES) {
       fixes++;
       await step(chatId, `Checked the answer: ${problems.length} problem${problems.length > 1 ? "s" : ""}, asking for a fix`);
