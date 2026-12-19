@@ -6,8 +6,8 @@ import { chat as aiChat, AiUnavailableError, DEFAULT_MODEL, type AiMessage } fro
 import { TOOLS, runTool } from "./tools";
 import { taskContext } from "../taskContext";
 import { ensureCheckout, git } from "./git";
-import { connectionsSummary } from "../integrations/summary";
-import { checkReply, relevantFiles, repoMap, stripThinking } from "./grounding";
+import { BUILD_LIMITS, connectionsSummary } from "../integrations/summary";
+import { checkReply, isCapabilityQuestion, relevantFiles, repoMap, stripThinking } from "./grounding";
 import { getToken } from "../integrations/store";
 import { currentUser } from "../session";
 
@@ -48,7 +48,8 @@ Match your reply to what the user asked:
 How to work:
 1. The task and the theme standards are below. Do not ask for them.
 2. Before you talk about the theme, look at it with the tools: read the template, section and block files the task touches (start with "Files that may matter" below). Never describe a file you have not read.
-3. If something the task needs is missing (which products, the new photos, a design), say exactly what is missing instead of guessing.
+3. Plan only files the task needs, and only files you have read. A centered hero banner touches a hero section and its template, not layout/theme.liquid or unrelated snippets. Do not ask a question the task text already answers; ask only about what it leaves open (which products, where the photos are, design details).
+4. If something the task needs is missing (which products, the new photos, a design), say exactly what is missing instead of guessing.
 
 Facts about Shopify themes (Online Store 2.0, Horizon):
 - A theme has only these folders: templates, sections, blocks, snippets, layout, config, assets, locales. There is no pages/ folder and no product.liquid file.
@@ -67,11 +68,13 @@ Bullets: what to look at, on which template.
 ## Questions
 Only if you need a decision: numbered options the user can answer with a number. Leave the heading out otherwise.
 ## Draft reply
-Optional in any reply: under this heading, two or three sentences the user could post on the task as an update. Leave the heading out otherwise.
+Optional in any reply: under this heading, two or three sentences the user could post on the task as an update. Only say what is true: if no files changed, write it as a plan ("Plan: ..."), never "I've updated". Leave the heading out otherwise.
 Do not write a "Changed files" section: Vision adds it from git.
 
 ${o.connections}
-When asked what store, repo or accounts you work with, answer from this list exactly. You never call the Shopify store yourself.
+
+${BUILD_LIMITS}
+When the user asks what you can access or do (the store, a draft theme, pushing, Figma), answer that question first, in two or three plain sentences, from the two lists above: what is connected, whether you can do it yourself, and what the user would do instead. Do not answer with a plan for the task, and do not edit files for such a question.
 
 The task, from the project tool:
 ${o.taskText}
@@ -145,6 +148,16 @@ export async function startBuild(chatId: string, prompt: string) {
  * names made-up commands or files, goes back to the model with the problems listed.
  */
 export async function agentLoop(chatId: string, cwd: string, key: string, messages: AiMessage[], signal: AbortSignal, env: Record<string, string>) {
+  const lastAsk = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  const aboutSelf = isCapabilityQuestion(lastAsk);
+  if (aboutSelf) {
+    // A question about Build's own access is answered from the connection facts: no tools, no plan.
+    messages.push({ role: "user", content: "This question is about what you can access or do, not about the task's code. Answer it directly in two or three plain sentences from the connections and limits lists in the system message. Say what is connected, whether you can do it yourself, and what the user would do instead. Do not write a plan." });
+    const res = await aiChat({ model: MODEL, messages, temperature: 0.2, numCtx: NUM_CTX, think: false, signal });
+    await db.chatMessage.create({ data: { chatId, role: "assistant", text: stripThinking(res.content) || "I couldn't answer that." } });
+    return;
+  }
+  const read = new Set<string>(); // files looked at or written this turn
   let toolsUsed = 0; // reads of the theme; running a check alone doesn't count as looking
   let fixes = 0;
   const before = await changedFiles(cwd);
@@ -160,6 +173,7 @@ export async function agentLoop(chatId: string, cwd: string, key: string, messag
         const out = await runTool(cwd, call.name, call.arguments, env);
         messages.push({ role: "tool", toolName: call.name, content: out });
         if (["read_file", "search", "list_files"].includes(call.name)) toolsUsed++;
+        if (["read_file", "write_file", "edit_file"].includes(call.name)) read.add(String(call.arguments.path ?? "").replace(/^\.?\//, ""));
       }
       continue;
     }
@@ -167,7 +181,7 @@ export async function agentLoop(chatId: string, cwd: string, key: string, messag
     const changed = await changedFiles(cwd);
     const problems = toolsUsed === 0
       ? ["You answered without looking at the theme. Use read_file, list_files or search on the files the task touches first, then answer."]
-      : await checkReply(cwd, content, { built: changed !== before });
+      : await checkReply(cwd, content, { built: changed !== before, read });
     const ask = messages.find((m, idx) => m.role === "user" && !messages.slice(idx + 1).some((n) => n.role === "user" && !n.content.startsWith("Fix these problems")))?.content ?? "";
     if (/\b(write|save|create|make|draft)\b[^.\n]{0,40}\bplan\b/i.test(ask) && !changed.includes("plans/")) {
       problems.push(`The user asked you to write the plan. Save it with write_file to plans/${key}-plan.md (the full plan, as Markdown), then answer.`);

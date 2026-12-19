@@ -71,7 +71,7 @@ export async function relevantFiles(cwd: string, taskTitle: string, taskDescript
 }
 
 /** Problems in a reply: made-up CLI commands, theme files that don't exist, and a missing build format. */
-export async function checkReply(cwd: string, text: string, opts: { built: boolean }) {
+export async function checkReply(cwd: string, text: string, opts: { built: boolean; read: Set<string> }) {
   const problems: string[] = [];
   for (const m of text.matchAll(/shopify\s+theme\s+([a-z-]+)/gi)) {
     if (!SHOPIFY_THEME_COMMANDS.includes(m[1].toLowerCase())) problems.push(`\`shopify theme ${m[1]}\` is not a Shopify CLI command. Real ones: ${SHOPIFY_THEME_COMMANDS.join(", ")}.`);
@@ -83,6 +83,7 @@ export async function checkReply(cwd: string, text: string, opts: { built: boole
     seen.add(rel);
     const exists = await fs.access(path.join(cwd, rel)).then(() => true, () => false);
     const proposedNew = new RegExp(`(new|create|add)[^\\n]{0,60}${rel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").test(text);
+    if (exists && !opts.read.has(rel)) problems.push(`You name ${rel} but have not read it. Read it with read_file, or leave it out of the answer if the task doesn't need it.`);
     if (!exists && !proposedNew) problems.push(`${rel} does not exist in this repo. If you mean to create it, say so; otherwise name a real file from the repo map.`);
   }
   if (/\bpages\/[\w.-]+\.liquid/.test(text)) problems.push("Shopify themes have no pages/ folder. Pages are templates/*.json that list sections.");
@@ -95,3 +96,8 @@ export async function checkReply(cwd: string, text: string, opts: { built: boole
 
 /** Removes <think> blocks some models leave in their content. */
 export const stripThinking = (s: string) => s.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+
+/** "Can you access the store?", "which repo are you on?": about Build itself, not about the task. */
+export const isCapabilityQuestion = (q: string) =>
+  /\b(can|could|do|are|will|is)\s+(you|it|vision|build)\b[^.?]{0,60}\b(access|connect|connected|push|publish|reach|open|log\s?in|use|create|upload|deploy|see)\b[^.?]{0,60}\b(store|shopify|draft theme|theme|figma|github|repo|token|preview|images?)\b/i.test(q) ||
+  /\b(which|what)\s+(shopify\s+)?(store|repo|repository|account|accounts)\b[^.?]{0,40}\b(connected|using|working|on)\b/i.test(q);
