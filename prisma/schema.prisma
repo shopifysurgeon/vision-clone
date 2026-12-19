@@ -21,6 +21,7 @@ model Workspace {
   connections Connection[]
   credentials AppCredential[]
   createdAt   DateTime @default(now())
+  themeAccessEnc String? // Shopify Theme Access password (shptka_…), encrypted: lets Vision create and push unpublished themes
 }
 
 model User {

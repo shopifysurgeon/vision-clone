@@ -18,7 +18,7 @@ export function Banner({ sp }: { sp: Record<string, string | string[] | undefine
   if (error) return <p role="alert" className="mb-4 rounded-lg border border-acc/40 bg-acc/10 px-4 py-3 text-sm">{error}</p>;
   const name = (p: string) => LABEL[p as Provider] ?? p;
   if (connected) return <p role="status" className="mb-4 rounded-lg border border-line bg-soft px-4 py-3 text-sm">{name(connected)} is connected.</p>;
-  if (saved) return <p role="status" className="mb-4 rounded-lg border border-line bg-soft px-4 py-3 text-sm">{saved === "repo" ? "Theme repo saved." : `${name(saved)} app details saved.`}</p>;
+  if (saved) return <p role="status" className="mb-4 rounded-lg border border-line bg-soft px-4 py-3 text-sm">{saved === "repo" ? "Theme repo saved." : saved === "themeaccess" ? "Theme Access password updated." : `${name(saved)} app details saved.`}</p>;
   return null;
 }
 

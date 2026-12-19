@@ -34,6 +34,6 @@ export async function connectionsSummary(workspaceId: string, userId: string | n
     `- Shopify store: ${shopify ? `${shopify.account} (${state(shopify)})` : "none connected. Connect one in the workspace's Settings."}`,
     `- GitHub: ${github ? `account ${github.account} (${state(github)})` : "none connected"}; theme repo: ${ws.repo ?? "none set"}`,
     `- Figma (the signed-in user's own account): ${figma ? `${figma.account} (${state(figma)})` : "none connected"}`,
-    `- Shopify theme access: ${shopify ? `an access token is stored for ${shopify.account} with scopes ${scopes || "(none listed)"}` : "no token, because no store is connected"}`,
+    `- Draft themes: ${ws.themeAccessEnc ? "a Theme Access password is saved, so the user can create and push draft themes with the buttons" : "no Theme Access password is saved yet. The user must install Shopify's Theme Access app on the store, create a password and save it in the workspace Settings; then the buttons work"}${shopify ? `. (The store's OAuth token, scopes ${scopes || "none listed"}, cannot create themes: Shopify requires an exemption for that.)` : ""}`,
   ].join("\n");
 }
