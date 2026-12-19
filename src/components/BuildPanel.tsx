@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Markdown from "react-markdown";
-import { getBuildChat, listBuildChats, postBuildReply, pushAndOpenPR, sendBuild, stopBuildChat, type BuildView } from "@/lib/build/actions";
+import { getBuildChat, listBuildChats, postBuildReply, sendBuild, stopBuildChat, type BuildView } from "@/lib/build/actions";
 
 type Msg = BuildView["messages"][number];
 type Group = { kind: "steps"; items: Msg[] } | { kind: "msg"; m: Msg };
@@ -79,19 +79,18 @@ export function BuildPanel({ taskKey }: { taskKey: string }) {
           {chats.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
         </select>
         {chat && <span className="rounded-full border border-line px-2 py-0.5 text-xs"><span className={live ? "text-green-600" : "text-mute"}>●</span> {live ? "Running" : "Not running"}</span>}
-        {chat && !live && <button className="btn ml-auto py-1" disabled={busy} onClick={() => start(async () => { setChat(await pushAndOpenPR(chat.id)); router.refresh(); })}>Push and open PR</button>}
         {live && <button className="btn ml-auto py-1" onClick={() => stopBuildChat(chat!.id)}>Stop</button>}
       </div>
 
       <div className="flex-1 overflow-y-auto px-5 py-4">
-        {!chat && <p className="text-sm text-mute">Vision Build works on its own branch, <code>task/{taskKey}</code>, in a copy of the theme repo. Ask for a plan first, paste a Figma link or attach screenshots. It never pushes or posts to the task unless you click.</p>}
+        {!chat && <p className="text-sm text-mute">Vision Build works on its own branch, <code>task/{taskKey}</code>, in a copy of the theme repo. Ask for a plan first, paste a Figma link, or tell it to create a draft theme, push to it or open a PR. It never posts to the task unless you click.</p>}
         {groups.map((g, i) => g.kind === "steps" ? <Steps key={g.items[0].id} items={g.items} live={live && i === groups.length - 1} /> :
           g.m.role === "user" ? (
             <div key={g.m.id} className="mb-4 ml-auto w-fit max-w-[85%] whitespace-pre-wrap rounded-xl bg-soft px-3 py-2 text-[14.5px]">{g.m.text}</div>
           ) : (
             <div key={g.m.id} className="mb-4 text-[14.5px] [&_code]:rounded [&_code]:bg-soft [&_code]:px-1 [&_h2]:mt-3 [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:font-semibold [&_li]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_table]:my-2 [&_td]:border [&_td]:border-line [&_td]:px-2 [&_th]:border [&_th]:border-line [&_th]:px-2 [&_ul]:list-disc [&_ul]:pl-5">
               <Markdown>{g.m.text}</Markdown>
-              {/draft reply/i.test(g.m.text) && !live && (
+              {/^#+\s*Draft reply\s*$/im.test(g.m.text) && !live && (
                 <button className="mt-1 rounded-full border border-line px-3 py-1 text-sm hover:bg-soft" disabled={busy}
                   onClick={() => start(async () => { setChat(await postBuildReply(chat!.id, g.m.id)); router.refresh(); })}>Post the draft reply to the task</button>
               )}

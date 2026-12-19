@@ -3,6 +3,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { exec } from "node:child_process";
 import type { AiTool } from "../ai";
+import { figmaFrame } from "./figma";
+import { createDraftThemeOp, openPrOp, pushDraftThemeOp } from "./ops";
+import { SHOPIFY_RUNNABLE, SHOPIFY_THEME_COMMANDS } from "./grounding";
 
 // Commands the build chat may never run, whatever it is asked.
 const BLOCKED = [
@@ -23,7 +26,11 @@ export const TOOLS: AiTool[] = [
   { name: "write_file", description: "Create or overwrite a file with the full content given.", parameters: obj({ path: str("File path relative to the repo root"), content: str("The complete file content") }, ["path", "content"]) },
   { name: "edit_file", description: "Replace one exact piece of text in a file. old_text must appear exactly once.", parameters: obj({ path: str("File path relative to the repo root"), old_text: str("Exact text to replace"), new_text: str("Replacement text") }, ["path", "old_text", "new_text"]) },
   { name: "search", description: "Search the repo for a regular expression (grep). Returns matching lines with file names.", parameters: obj({ pattern: str("Regular expression"), path: str("Optional folder to search in") }, ["pattern"]) },
-  { name: "run_command", description: "Run a shell command in the repo root, e.g. `shopify theme check`. No pushing or publishing.", parameters: obj({ command: str("The shell command") }, ["command"]) },
+  { name: "figma_frame", description: "Read a Figma frame from a Figma link (with node-id) and get its layout, spacing, colours, fonts and text as CSS-like facts. Use it for any Figma link in the task or the chat.", parameters: obj({ url: str("The Figma link, including ?node-id=") }, ["url"]) },
+  { name: "create_draft_theme", description: "Create a new unpublished draft theme on the connected Shopify store by duplicating the live theme (the live theme is only read). Call it only when the user asked for a draft theme, a preview theme or to test on the store.", parameters: obj({}, []) },
+  { name: "push_draft_theme", description: "Upload the repo's current theme files to this chat's draft theme on the store, never the live theme. Call it only when the user asked to push, update or preview their changes on the store. Needs create_draft_theme first.", parameters: obj({}, []) },
+  { name: "open_pull_request", description: "Commit the changes, push branch task/<KEY> to GitHub and open a pull request linked to the task. Call it only when the user asked to open, raise or create a PR.", parameters: obj({}, []) },
+  { name: "run_command", description: "Run a shell command in the repo root, e.g. `shopify theme check` or `git diff`. Only `shopify theme check` and `shopify theme package` are allowed from Shopify CLI. No pushing or publishing.", parameters: obj({ command: str("The shell command") }, ["command"]) },
 ];
 
 /** Resolves a model-supplied path and refuses anything outside the checkout. */
@@ -60,10 +67,22 @@ async function walk(dir: string, root: string, out: string[]) {
   }
 }
 
+export type ToolContext = { chatId: string; ask: string };
+// Words the user's latest message must contain before an outside action runs: a guard against a model acting on its own idea.
+const INTENT: Record<string, RegExp> = {
+  create_draft_theme: /\b(draft|preview|unpublished|duplicate|copy|test)\b[^.\n]{0,40}\btheme\b|\btheme\b[^.\n]{0,40}\b(draft|preview|store|shopify)\b|\bon the store\b/i,
+  push_draft_theme: /\b(push|upload|deploy|update|sync|send|preview|put)\b/i,
+  open_pull_request: /\b(pr|pull request|raise|open|create|push|submit)\b/i,
+};
+
 /** Runs one tool call and returns text for the model. Errors are returned, not thrown, so the model can recover. */
-export async function runTool(cwd: string, name: string, args: Record<string, unknown>, env: Record<string, string> = {}): Promise<string> {
+export async function runTool(cwd: string, name: string, args: Record<string, unknown>, env: Record<string, string> = {}, ctx?: ToolContext): Promise<string> {
   try {
+    if (INTENT[name] && ctx && !INTENT[name].test(ctx.ask)) return `Refused: the user's message doesn't ask for this. Do ${name} only when they ask for it, and tell them what you can do instead.`;
     switch (name) {
+      case "create_draft_theme": return clip(await createDraftThemeOp(ctx!.chatId));
+      case "push_draft_theme": return clip(await pushDraftThemeOp(ctx!.chatId));
+      case "open_pull_request": return clip(await openPrOp(ctx!.chatId));
       case "list_files": {
         const out: string[] = [];
         await walk(inside(cwd, args.path), cwd, out);
@@ -94,9 +113,14 @@ export async function runTool(cwd: string, name: string, args: Record<string, un
         const pattern = String(args.pattern ?? "").replace(/'/g, `'\\''`);
         return clip(await sh(`grep -rnE --exclude-dir=.git --exclude-dir=node_modules -- '${pattern}' '${path.relative(cwd, dir) || "."}' | head -200`, cwd));
       }
+      case "figma_frame":
+        return clip(await figmaFrame(String(args.url ?? ""), env.FIGMA_TOKEN));
       case "run_command": {
         const command = String(args.command ?? "");
         if (BLOCKED.some((re) => re.test(command))) return "Refused: Vision Build may not push, publish or delete outside the repo. The user does that.";
+        const theme = command.match(/\bshopify\s+theme\s+([a-z-]+)/);
+        if (theme && !SHOPIFY_THEME_COMMANDS.includes(theme[1])) return `Refused: \`shopify theme ${theme[1]}\` does not exist. Real subcommands: ${SHOPIFY_THEME_COMMANDS.join(", ")}. To look at files, use read_file, list_files or search.`;
+        if (theme && !SHOPIFY_RUNNABLE.includes(theme[1])) return `Refused: \`shopify theme ${theme[1]}\` needs a store login, runs until stopped, or changes the store. You may run only ${SHOPIFY_RUNNABLE.map((c) => `shopify theme ${c}`).join(" and ")}. Mention other commands in your answer for the user to run.`;
         return clip(await sh(command, cwd, env));
       }
       default:

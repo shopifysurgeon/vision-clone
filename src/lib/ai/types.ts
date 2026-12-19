@@ -23,6 +23,10 @@ export type AiChatRequest = {
   format?: Record<string, unknown>;
   tools?: AiTool[];
   temperature?: number;
+  /** Context window in tokens for this request. */
+  numCtx?: number;
+  /** For models that reason before answering (qwen3, gpt-oss): turn it on or off. Left out, the model decides. */
+  think?: boolean;
   signal?: AbortSignal;
 };
 

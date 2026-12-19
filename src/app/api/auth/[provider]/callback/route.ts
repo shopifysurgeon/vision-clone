@@ -2,12 +2,12 @@ import { NextResponse, type NextRequest } from "next/server";
 import { currentUser } from "@/lib/session";
 import { exchangeCode, isProvider, LABEL, normalizeShop, shopifyHmacOk, type Provider } from "@/lib/integrations/providers";
 import { credentialById, saveConnection } from "@/lib/integrations/store";
-import { callbackUrl, clearStateCookie, readStateCookie } from "@/lib/integrations/oauthState";
+import { baseUrl, callbackUrl, clearStateCookie, readStateCookie } from "@/lib/integrations/oauthState";
 
 export const dynamic = "force-dynamic";
 
 function done(req: NextRequest, provider: Provider, path: string, key: "connected" | "error", value: string) {
-  const url = new URL(path, req.nextUrl.origin);
+  const url = new URL(path, baseUrl(req));
   url.searchParams.set(key, value);
   const res = NextResponse.redirect(url);
   clearStateCookie(res, provider);

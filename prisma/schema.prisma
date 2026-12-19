@@ -21,6 +21,7 @@ model Workspace {
   connections Connection[]
   credentials AppCredential[]
   createdAt   DateTime @default(now())
+  themeAccessEnc String? // Shopify Theme Access password (shptka_…), encrypted: lets Vision create and push unpublished themes
 }
 
 model User {
@@ -139,6 +140,7 @@ model Chat {
   status    String        @default("idle") // idle | running | error
   sessionId String?       // Agent SDK session, resumed on each message
   branch    String?
+  draftThemeId String?    // Shopify theme the build chat's draft copy lives in (numeric id)
   costUsd   Float         @default(0)
   createdAt DateTime      @default(now())
   updatedAt DateTime      @updatedAt

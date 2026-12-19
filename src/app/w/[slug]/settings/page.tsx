@@ -5,7 +5,7 @@ import { currentUser } from "@/lib/session";
 import { Banner, ConnectionCard, CredentialForm, siteUrl } from "@/components/Integrations";
 import { findConnection, getCredential } from "@/lib/integrations/store";
 import { canManageWorkspace } from "@/lib/integrations/access";
-import { setWorkspaceRepo } from "@/lib/integrations/actions";
+import { setThemeAccess, setWorkspaceRepo } from "@/lib/integrations/actions";
 
 export const dynamic = "force-dynamic";
 
@@ -58,6 +58,21 @@ export default async function WorkspaceSettings({ params, searchParams }: {
           startHref={`/api/auth/github/start?workspace=${encodeURIComponent(ws.slug)}&return=${ret}`}
           description="Lets the build chat clone the theme repo, push task branches and open pull requests."
         />
+
+        <section className="box" aria-labelledby="ta-h">
+          <h3 id="ta-h" className="font-semibold">Theme Access password</h3>
+          <p className="mt-1 text-sm text-mute">
+            Lets the build chat create draft (unpublished) themes on the store and push code to them. It never touches the live theme.
+            In the Shopify admin install the free <b>Theme Access</b> app, create a password for Vision and paste it here (it starts with <code>shptka_</code>).
+          </p>
+          <p className="mt-2 text-sm">Status: {ws.themeAccessEnc ? <b>saved</b> : <span className="text-mute">not set</span>}</p>
+          <form action={setThemeAccess} className="mt-3 flex flex-wrap items-end gap-2">
+            <input type="hidden" name="workspace" value={ws.slug} />
+            <input className="input w-72" name="password" type="password" autoComplete="off" aria-label="Theme Access password" placeholder={ws.themeAccessEnc ? "Paste a new one to replace it" : "shptka_…"} disabled={!manager} />
+            <button className="btn" disabled={!manager}>Save</button>
+            {ws.themeAccessEnc && <button className="btn" name="remove" value="1" disabled={!manager}>Remove</button>}
+          </form>
+        </section>
 
         <section className="box" aria-labelledby="repo-h">
           <h3 id="repo-h" className="font-semibold">Theme repo</h3>

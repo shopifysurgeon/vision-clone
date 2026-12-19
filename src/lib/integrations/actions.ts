@@ -5,6 +5,7 @@ import { db } from "../db";
 import { currentUser } from "../session";
 import { canManageApps, canManageWorkspace } from "./access";
 import { isProvider, type Provider } from "./providers";
+import { clearThemeAccessPassword, saveThemeAccessPassword } from "./shopifyThemes";
 import { deleteCredential, removeConnection, saveCredential } from "./store";
 
 function provider(form: FormData): Provider {
@@ -74,4 +75,19 @@ export async function setWorkspaceRepo(form: FormData) {
   await db.workspace.update({ where: { id: ws.id }, data: { repo: repo || null } });
   revalidatePath(backTo(ws));
   redirect(`${backTo(ws)}?saved=repo`);
+}
+
+/** Saves the Theme Access password the build chat uses to create and push draft themes. */
+export async function setThemeAccess(form: FormData) {
+  const ws = await workspaceFrom(form);
+  if (!ws) throw new Error("Missing workspace");
+  let error = "";
+  try {
+    if (String(form.get("remove") ?? "")) await clearThemeAccessPassword(ws.id);
+    else await saveThemeAccessPassword(ws.id, String(form.get("password") ?? ""));
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e);
+  }
+  revalidatePath(backTo(ws));
+  redirect(`${backTo(ws)}?${error ? `error=${encodeURIComponent(error)}` : "saved=themeaccess"}`);
 }
