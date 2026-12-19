@@ -7,10 +7,10 @@ import { db } from "../db";
  */
 /** What Build itself can do with these connections today. Shown to Build only. */
 export const BUILD_LIMITS = `What Vision Build can and cannot do with the connections today:
-- It can read and edit the theme files in its git checkout, run \`shopify theme check\`, and commit on branch task/<KEY>.
-- It cannot use the Shopify store token. The token is stored, but no build tool pushes a theme, creates a draft (unpublished) theme or opens the store. It never touches the live theme.
-- The user's "Push and open PR" button pushes the branch to GitHub. Putting the code into a draft theme on the store is a separate step the user or a developer runs, for example with \`shopify theme push --unpublished\`, until a button for it exists.
-- It cannot open Figma links without a Figma token and cannot see images.`;
+- It can read and edit the theme files in its git checkout, run \`shopify theme check\`, read Figma frames with figma_frame, and commit on branch task/<KEY>.
+- It cannot touch the Shopify store itself. The user clicks buttons for that: "Create draft theme" duplicates the live theme into a new unpublished theme, and "Push to draft theme" uploads the branch's files to it (never to the live theme). Afterwards the chat shows the preview link.
+- The "Push and open PR" button pushes the branch to GitHub and opens the pull request.
+- It cannot see images.`;
 
 export async function connectionsSummary(workspaceId: string, userId: string | null) {
   const [ws, rows] = await Promise.all([

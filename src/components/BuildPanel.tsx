@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Markdown from "react-markdown";
-import { getBuildChat, listBuildChats, postBuildReply, pushAndOpenPR, sendBuild, stopBuildChat, type BuildView } from "@/lib/build/actions";
+import { createDraftTheme, getBuildChat, listBuildChats, postBuildReply, pushAndOpenPR, pushDraftTheme, sendBuild, stopBuildChat, type BuildView } from "@/lib/build/actions";
 
 type Msg = BuildView["messages"][number];
 type Group = { kind: "steps"; items: Msg[] } | { kind: "msg"; m: Msg };
@@ -79,7 +79,14 @@ export function BuildPanel({ taskKey }: { taskKey: string }) {
           {chats.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
         </select>
         {chat && <span className="rounded-full border border-line px-2 py-0.5 text-xs"><span className={live ? "text-green-600" : "text-mute"}>●</span> {live ? "Running" : "Not running"}</span>}
-        {chat && !live && <button className="btn ml-auto py-1" disabled={busy} onClick={() => start(async () => { setChat(await pushAndOpenPR(chat.id)); router.refresh(); })}>Push and open PR</button>}
+        {chat && !live && (
+          <span className="ml-auto flex flex-wrap gap-2">
+            {chat.draftThemeId
+              ? <button className="btn py-1" disabled={busy} onClick={() => start(async () => { setChat(await pushDraftTheme(chat.id)); })}>Push to draft theme</button>
+              : <button className="btn py-1" disabled={busy} onClick={() => start(async () => { setChat(await createDraftTheme(chat.id)); })}>Create draft theme</button>}
+            <button className="btn py-1" disabled={busy} onClick={() => start(async () => { setChat(await pushAndOpenPR(chat.id)); router.refresh(); })}>Push and open PR</button>
+          </span>
+        )}
         {live && <button className="btn ml-auto py-1" onClick={() => stopBuildChat(chat!.id)}>Stop</button>}
       </div>
 

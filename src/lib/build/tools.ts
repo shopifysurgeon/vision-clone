@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { exec } from "node:child_process";
 import type { AiTool } from "../ai";
+import { figmaFrame } from "./figma";
 import { SHOPIFY_RUNNABLE, SHOPIFY_THEME_COMMANDS } from "./grounding";
 
 // Commands the build chat may never run, whatever it is asked.
@@ -24,6 +25,7 @@ export const TOOLS: AiTool[] = [
   { name: "write_file", description: "Create or overwrite a file with the full content given.", parameters: obj({ path: str("File path relative to the repo root"), content: str("The complete file content") }, ["path", "content"]) },
   { name: "edit_file", description: "Replace one exact piece of text in a file. old_text must appear exactly once.", parameters: obj({ path: str("File path relative to the repo root"), old_text: str("Exact text to replace"), new_text: str("Replacement text") }, ["path", "old_text", "new_text"]) },
   { name: "search", description: "Search the repo for a regular expression (grep). Returns matching lines with file names.", parameters: obj({ pattern: str("Regular expression"), path: str("Optional folder to search in") }, ["pattern"]) },
+  { name: "figma_frame", description: "Read a Figma frame from a Figma link (with node-id) and get its layout, spacing, colours, fonts and text as CSS-like facts. Use it for any Figma link in the task or the chat.", parameters: obj({ url: str("The Figma link, including ?node-id=") }, ["url"]) },
   { name: "run_command", description: "Run a shell command in the repo root, e.g. `shopify theme check` or `git diff`. Only `shopify theme check` and `shopify theme package` are allowed from Shopify CLI. No pushing or publishing.", parameters: obj({ command: str("The shell command") }, ["command"]) },
 ];
 
@@ -95,6 +97,8 @@ export async function runTool(cwd: string, name: string, args: Record<string, un
         const pattern = String(args.pattern ?? "").replace(/'/g, `'\\''`);
         return clip(await sh(`grep -rnE --exclude-dir=.git --exclude-dir=node_modules -- '${pattern}' '${path.relative(cwd, dir) || "."}' | head -200`, cwd));
       }
+      case "figma_frame":
+        return clip(await figmaFrame(String(args.url ?? ""), env.FIGMA_TOKEN));
       case "run_command": {
         const command = String(args.command ?? "");
         if (BLOCKED.some((re) => re.test(command))) return "Refused: Vision Build may not push, publish or delete outside the repo. The user does that.";

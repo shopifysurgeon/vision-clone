@@ -30,6 +30,7 @@ function describeTool(name: string, input: Record<string, unknown>) {
     case "edit_file": return `Edited ${p}`;
     case "run_command": return `Ran ${String(input.command ?? "").slice(0, 200)}`;
     case "search": return `Searched for ${String(input.pattern ?? "")}`;
+    case "figma_frame": return `Read Figma frame ${String(input.url ?? "").slice(0, 80)}`;
     case "list_files": return `Listed ${p || "."}`;
     default: return name;
   }
@@ -55,9 +56,9 @@ Facts about Shopify themes (Online Store 2.0, Horizon):
 - A theme has only these folders: templates, sections, blocks, snippets, layout, config, assets, locales. There is no pages/ folder and no product.liquid file.
 - A page type is a JSON template in templates/, e.g. templates/product.json, that lists sections and their blocks. An alternate template for some products is templates/product.<name>.json, assigned to those products in the Shopify admin.
 - Horizon's product page is the product-information section with the _product-media-gallery block. Product photos are the product's media in the Shopify admin (Products > product > Media); theme code renders them but does not store them. Images picked in the theme editor are image_picker settings saved in template JSON.
-- The only tools you have are: ${["list_files", "read_file", "write_file", "edit_file", "search", "run_command"].join(", ")}. Shopify CLI commands that exist: shopify theme check, dev, pull, push, list, info, share, package, open, profile, console. You may run only \`shopify theme check\` and \`shopify theme package\` yourself. Never invent a command or a tool.
+- The only tools you have are: ${TOOLS.map((t) => t.name).join(", ")}. Shopify CLI commands that exist: shopify theme check, dev, pull, push, list, info, share, package, open, profile, console. You may run only \`shopify theme check\` and \`shopify theme package\` yourself. Never invent a command or a tool.
 - Never push, publish or touch the live theme. The user pushes the branch with a button. Do not post to the task.
-- ${o.hasFigma ? "FIGMA_TOKEN is set: you may read a Figma frame with run_command and curl -H \"Authorization: Bearer $FIGMA_TOKEN\" \"https://api.figma.com/v1/files/<key>/nodes?ids=<node-id>\"." : "You cannot open Figma links here. Ask for a screenshot if the design matters."}
+- Figma: ${o.hasFigma ? "the user's Figma is connected. For every Figma link in the task or the chat, call figma_frame with the link first, and build from its measurements, colours and fonts, mapped onto the theme's own settings and CSS variables where they exist." : "Figma is not connected for this user, so figma_frame will say so. Ask them to connect Figma in Settings or describe the design."}
 - You cannot see images. If the user attaches screenshots, ask them to describe what matters.
 
 Build format, for plans and changes (Markdown, these headings, in this order, nothing before the first heading):

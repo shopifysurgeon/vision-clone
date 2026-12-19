@@ -139,6 +139,7 @@ model Chat {
   status    String        @default("idle") // idle | running | error
   sessionId String?       // Agent SDK session, resumed on each message
   branch    String?
+  draftThemeId String?    // Shopify theme the build chat's draft copy lives in (numeric id)
   costUsd   Float         @default(0)
   createdAt DateTime      @default(now())
   updatedAt DateTime      @updatedAt

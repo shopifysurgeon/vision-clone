@@ -7,9 +7,10 @@ import { addComment } from "../actions";
 import { startBuild, stopBuild, isRunning } from "./runner";
 import { commitAndPush, openPullRequest, repoDir, uploadsDir } from "./git";
 import { getToken } from "../integrations/store";
+import { duplicateLiveTheme, pushToDraftTheme } from "../integrations/shopifyThemes";
 
 export type BuildView = {
-  id: string; title: string; status: string; branch: string | null; costUsd: number; running: boolean;
+  id: string; title: string; status: string; branch: string | null; draftThemeId: string | null; costUsd: number; running: boolean;
   messages: { id: string; role: string; text: string }[];
 };
 
@@ -19,7 +20,7 @@ export async function listBuildChats(taskKey: string) {
 
 export async function getBuildChat(id: string): Promise<BuildView> {
   const c = await db.chat.findUniqueOrThrow({ where: { id }, include: { messages: { orderBy: { createdAt: "asc" } } } });
-  return { id: c.id, title: c.title, status: c.status, branch: c.branch, costUsd: c.costUsd, running: isRunning(c.id),
+  return { id: c.id, title: c.title, status: c.status, branch: c.branch, draftThemeId: c.draftThemeId, costUsd: c.costUsd, running: isRunning(c.id),
     messages: c.messages.map((m) => ({ id: m.id, role: m.role, text: m.text })) };
 }
 
@@ -91,5 +92,36 @@ export async function postBuildReply(chatId: string, messageId: string): Promise
   const draft = msg.text.split(/^#+\s*Draft reply\s*$/im)[1]?.split(/^#+\s/m)[0]?.trim() || msg.text;
   await addComment(chat.taskKey, draft);
   await db.chatMessage.create({ data: { chatId, role: "step", text: "Posted the reply on the task" } });
+  return getBuildChat(chatId);
+}
+
+const say = (chatId: string, text: string) => db.chatMessage.create({ data: { chatId, role: "assistant", text } });
+
+/** Button: copies the live theme into a new unpublished theme for this task. The live theme is only read. */
+export async function createDraftTheme(chatId: string): Promise<BuildView> {
+  const chat = await db.chat.findUniqueOrThrow({ where: { id: chatId } });
+  try {
+    if (chat.draftThemeId) throw new Error(`This chat already has a draft theme (id ${chat.draftThemeId}). Use "Push to draft theme" to update it.`);
+    const task = await db.task.findUniqueOrThrow({ where: { key: chat.taskKey } });
+    const t = await duplicateLiveTheme(task.workspaceId, `Vision ${task.key} ${task.title}`.slice(0, 50));
+    await db.chat.update({ where: { id: chatId }, data: { draftThemeId: t.themeId } });
+    await say(chatId, `Created the draft theme **${t.name}** by duplicating the live theme "${t.liveName}". The live theme was not changed.\n\n- [Preview](${t.preview})\n- [Theme editor](${t.editor})\n\nShopify may take a minute to finish copying the files. Use "Push to draft theme" to send this branch's code to it.`);
+  } catch (e) {
+    await say(chatId, `Couldn't create the draft theme: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return getBuildChat(chatId);
+}
+
+/** Button: uploads the branch's theme files to the chat's draft theme. Refuses the live theme. */
+export async function pushDraftTheme(chatId: string): Promise<BuildView> {
+  const chat = await db.chat.findUniqueOrThrow({ where: { id: chatId } });
+  try {
+    if (!chat.draftThemeId) throw new Error('Create a draft theme first with "Create draft theme".');
+    const task = await db.task.findUniqueOrThrow({ where: { key: chat.taskKey } });
+    const r = await pushToDraftTheme(task.workspaceId, chat.draftThemeId, repoDir(chatId));
+    await say(chatId, `Pushed \`${chat.branch ?? "the branch"}\` to the draft theme **${r.name}**.\n\n- [Preview](${r.preview})\n- [Theme editor](${r.editor})\n\n\`\`\`\n${r.log.split("\n").slice(-8).join("\n")}\n\`\`\`\nVisit the preview and check what this task changed. \`config/settings_data.json\` was left alone so the store's own settings stay as they are.`);
+  } catch (e) {
+    await say(chatId, `Couldn't push to the draft theme: ${e instanceof Error ? e.message : String(e)}`);
+  }
   return getBuildChat(chatId);
 }
